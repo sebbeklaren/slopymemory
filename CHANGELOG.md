@@ -3,6 +3,15 @@
 What a user of slopymemory notices, newest first. A release that changes the code the store servers run says so:
 restart each running store with `slopymem stop <name>` and `slopymem start <name>`.
 
+## 0.6.11
+
+Restart your stores: `slopymem stop <name>` then `slopymem start <name>` (an automatic update does this for you).
+
+- A file anchor's path is checked only for known token shapes (GitHub, OpenAI, AWS and Slack keys, JWTs, private
+  keys, URLs with a password), not for random-looking names: a file named by a timestamp and a process id was refused
+  as a secret.
+- A compact timestamp such as `20000102T030405Z` in a memory's text or a path no longer reads as a secret token.
+
 ## 0.6.10
 
 No store restart needed: the command changed.

@@ -60,7 +60,9 @@ _SEPARATORS = re.compile(r"[/_=-]+")     # path, kebab, snake, and the = of KEY=
 # token interleaves digits with letters; a word carries them at one end, if at all. Known limit: a segment with
 # letters on BOTH sides of a digit group (a hardware model name such as x870e) is not word-like here, and a 32+
 # run containing one is judged by entropy alone.
-_WORD_LIKE = re.compile(r"[A-Za-z]+|[0-9]+|[A-Za-z]+[0-9]{1,4}|[0-9]{1,4}[A-Za-z]+|[0-9a-f]+|[0-9A-F]+")
+# A compact ISO-8601 timestamp (20000102T030405Z, with or without seconds and Z) names a file or a run: a word too.
+_WORD_LIKE = re.compile(r"[A-Za-z]+|[0-9]+|[A-Za-z]+[0-9]{1,4}|[0-9]{1,4}[A-Za-z]+|[0-9a-f]+|[0-9A-F]+"
+                        r"|[0-9]{8}T[0-9]{4}(?:[0-9]{2})?Z?")
 _NO_DIGIT_NO_PAD = re.compile(r"[A-Za-z/_-]+")     # letters and separators only: a word or identifier, never a token
 MIN_JOINED_SEGMENTS = 3          # the joined shape needs two separators; a random token rarely has them
 # A hex segment this long is a sha or a digest when it sits in a PATH (runs/<sha>/summary.md) — and the body of a
@@ -112,13 +114,16 @@ def _segment_is_word_like(seg: str, is_path: bool) -> bool:
     return True
 
 
-def find_secret(text: str | None) -> Secret | None:
+def find_secret(text: str | None, *, generic: bool = True) -> Secret | None:
     """The first recognisable secret shape in `text`, or None. Specific kinds are tried in order before the
-    generic high-entropy measure; the result carries the kind (for the log) and the why (for the message)."""
+    generic high-entropy measure; the result carries the kind (for the log) and the why (for the message).
+    generic=False tries the specific kinds only — for a file path, which names a file in the project."""
     if not text:
         return None
     for k in KINDS:
         if k.kind == "high_entropy_token":
+            if not generic:
+                continue
             for m in k.pattern.finditer(text):
                 run = m.group(0)
                 if _is_identifier_shaped(run):
@@ -154,7 +159,9 @@ def find_secret_in_save(text: str | None, thread: str | None = None, scope: str 
     if isinstance(files, (list, tuple)):
         for entry in files:
             path = entry.get("path") if isinstance(entry, dict) else None
-            if isinstance(path, str) and (s := find_secret(path)) is not None:
+            # A path names a file in the project: a random-looking file name is not a credential, so only the
+            # specific token shapes are looked for (a real token in a file name is almost always one of them).
+            if isinstance(path, str) and (s := find_secret(path, generic=False)) is not None:
                 return s, "file path"
     return None
 

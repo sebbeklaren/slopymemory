@@ -222,3 +222,28 @@ def test_memory_retrieve_description_says_what_related_is():
     from agent_memory.mcp import server
     desc = server.mcp._tool_manager.get_tool("memory_retrieve").description
     assert "related" in desc and "same thread" in desc
+
+
+@pytest.mark.parametrize("text", [
+    "the design is in .slopy/designs/20000102T030405Z-2873827.md",
+    "see runs/20000102T0304Z-build-7/summary.md",
+    "export-20000102T030405-final-notes",
+])
+def test_a_compact_timestamp_is_a_word_not_a_token(text):
+    """A file or run named by a timestamp and a process id is a name an agent writes down, not a credential."""
+    assert find_secret(text) is None
+
+
+def test_a_random_token_beside_a_timestamp_is_still_refused():
+    assert find_secret(f"20000102T030405Z {_HIGH_ENTROPY}").kind == "high_entropy_token"
+
+
+def test_a_file_path_is_checked_for_known_token_shapes_only():
+    """A path names a file in the project: a random-looking file name is not a credential, but a known token shape in
+    one still is."""
+    from agent_memory.guard import find_secret_in_save
+    random_name = f"assets/{_HIGH_ENTROPY}.png"
+    assert find_secret(random_name) is not None                     # the text check still reads it as a token
+    assert find_secret_in_save("x", files=[{"path": random_name}]) is None
+    secret, field = find_secret_in_save("x", files=[{"path": "cfg/ghp_" + "b" * 36 + ".txt"}])
+    assert (secret.kind, field) == ("github_token", "file path")
