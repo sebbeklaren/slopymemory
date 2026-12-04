@@ -215,12 +215,12 @@ class EmbeddedPostgres:
 
     def create_database(self, name: str) -> None:
         name = ident(name)
-        self._exec(f"create database {name}")
+        self._exec(f'create database "{name}"')       # quoted: a name may start with a digit (a folder named 3D)
         self._exec("create extension if not exists vector", database=name)
 
     def drop_database(self, name: str) -> None:
         name = ident(name)
-        self._exec(f"drop database {name}")
+        self._exec(f'drop database "{name}"')
 
     def vector_installed(self, name: str) -> bool:
         """Is the vector extension installed IN this database (not merely shipped by the wheel)?"""

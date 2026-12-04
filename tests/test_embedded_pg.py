@@ -186,3 +186,24 @@ def test_choose_backend_refuses_when_neither_can_naming_both(tmp_home):
     assert "psql not found" in str(e.value) and "embedded" in str(e.value) and "SETUP.md#postgres" in str(e.value)
     with pytest.raises(provision.InitRefused, match="slopymem_template"):
         provision.choose_backend(NoPg(), False, None)
+
+
+@pytest.mark.pg
+def test_a_database_whose_name_starts_with_a_digit_is_created_and_dropped(tmp_home):
+    """A folder named `3D` gets the store `3d` and the database `3d_memory` — unquoted, `create database 3d_memory`
+    is a syntax error, and memory_init failed on it."""
+    epg = embedded_pg.EmbeddedPostgres(tmp_home / "pg")
+    try:
+        epg.ensure_running()
+        epg.create_database("3d_memory")
+        assert epg.database_exists("3d_memory") and epg.vector_installed("3d_memory")
+        import psycopg
+        with psycopg.connect(embedded_pg.uri(tmp_home / "pg", "3d_memory")) as c:
+            assert c.execute("select current_database()").fetchone() == ("3d_memory",)
+        epg.drop_database("3d_memory")
+        assert not epg.database_exists("3d_memory")
+    finally:
+        stopped = epg.stop()
+        leaked = _postmasters_for(tmp_home / "pg")
+    assert leaked == [] and stopped is True
+

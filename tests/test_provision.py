@@ -242,3 +242,10 @@ def test_ident_is_the_shared_guard(monkeypatch):
     assert provision.ident("ok_name_1") == "ok_name_1"
     with pytest.raises(ValueError, match="unsafe database name"):
         provision.ident("Bad-Name")
+
+
+def test_a_folder_whose_name_starts_with_a_digit_keeps_its_name(tmp_home, tmp_path):
+    """`3D` → store `3d`, database `3d_memory`: the name stays the folder's; the backends quote it."""
+    repo = tmp_path / "3D"; repo.mkdir()
+    plan = provision.plan_init(repo, None, "coding", FakePostgres())
+    assert (plan.store.name, plan.store.database) == ("3d", "3d_memory")
