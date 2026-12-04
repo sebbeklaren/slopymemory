@@ -3,6 +3,20 @@
 What a user of slopymemory notices, newest first. A release that changes the code the store servers run says so:
 restart each running store with `slopymem stop <name>` and `slopymem start <name>`.
 
+## 0.6.6
+
+No store restart needed: the launcher and the command changed. New sessions pick it up; run `slopymem register` once
+to get the session-start line in Claude Code.
+
+- After `memory_init` the memory tools now appear in the same Claude Code session. Claude Code uses the newer MCP
+  protocol, where the launcher's "the tools changed" notice was silently dropped, so the tools only showed after a
+  restart.
+- A folder without a memory store can no longer pass for one that has it. The agent's instructions there open with
+  "memory is off in this folder — tell the user", and in Claude Code a session started there prints one line to you,
+  once per folder (a session-start hook; `slopymem register` asks before adding it to `~/.claude/settings.json`,
+  `slopymem uninstall` removes it). `./install.sh --plan` lists it.
+- `memory_init` in a folder whose name starts with a digit (such as `3D`) failed on the embedded Postgres; it works.
+
 ## 0.6.5
 
 No store restart needed: the command and the installer changed, not the store servers.

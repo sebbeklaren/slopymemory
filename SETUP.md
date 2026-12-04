@@ -75,7 +75,12 @@ names and is never answered by `--yes`. `--yes` without `--data` is refused: the
 1. **Does this directory resolve to a store?** `slopymem list` — the directory must appear under a store. If not:
    the tools you see are only `memory_init`; run `slopymem init` (asks first) or `slopymem link <store>`. `init`
    refuses the home directory, `/`, and any directory above an already-linked project — start the harness IN the
-   project (a desktop app's non-project modes have no project directory; that is expected).
+   project (a desktop app's non-project modes have no project directory; that is expected). After `memory_init` the
+   memory tools appear in the same session in a harness that follows tool-list changes (Claude Code does, from 0.6.6);
+   one that does not shows them after a restart. In Claude Code, a session started in a folder without a store also
+   prints one line saying so, once per folder: the session-start hook `slopymem register` adds to
+   `~/.claude/settings.json` (it asks first; `slopymem uninstall` removes it; folders already told are listed in
+   `~/.slopymemory/noticed`).
 2. **Is the store's server up?** `slopymem list` shows `up`/`down`. Down: `slopymem start <store>`; then read
    `~/.slopymemory/logs/<store>.log` if it stays down.
 3. **Is the launcher registered in this harness?** Claude Code: `claude mcp list`; Codex: `codex mcp list` — it is
@@ -140,10 +145,21 @@ does not read exits 1 with its message.
 **Starting the launcher:** `<launcher> --project /absolute/path/to/project` (from 0.6.3), for a harness that starts
 its MCP servers somewhere other than the project folder.
 
+**When the tools change:** in a folder without a store the launcher offers `memory_init` alone, and its instructions
+open with a notice that memory is off there. After `memory_init` it announces the new tool list: as
+`notifications/tools/list_changed` to a handshake-era client, and on a `subscriptions/listen` stream (filter
+`toolsListChanged`) to a client on the listen-era protocol (from 0.6.6). Refetch `tools/list` when it arrives.
+
+**Telling the user at session start:** `slopymem session-notice` reads a hook's JSON on stdin (`cwd`; the current
+folder when absent) and prints, for a folder with no store, one JSON object with `systemMessage` (a line for the user)
+and `hookSpecificOutput.additionalContext` (the notice for the agent); anywhere else, and for a folder already told,
+nothing. It exits 0 always and starts nothing. Claude Code runs it as a `SessionStart` hook; another harness can run it
+the same way.
+
 **What an install would do:** `./install.sh --plan --json` in a clone changes nothing and prints one object: `writes`
 (every folder it would write to), `postgres` (which one and where), `harnesses` (each detected harness: its
-`config` file, its `instructions_file`, whether it is `registered`, and the exact `changes` — every command it would
-run, including a rename of an older registration, and the line it would add or replace), `downloads` (what, and
+`config` file, its `instructions_file`, its `session_hook_file` (or null), whether it is `registered`, and the exact `changes` — every command it would
+run, including a rename of an older registration, the line it would add or replace, and the session-start hook), `downloads` (what, and
 `bytes` when known; `bytes_complete` is false when a package index publishes no size), `update_check` (what the daily
 check sends, and the flag that turns it off), `free_bytes_needed` and `free_bytes`, and `blockers` (why the install
 would stop). It writes nothing and runs no installer, but it may ask the package indexes for wheel sizes the lock does
