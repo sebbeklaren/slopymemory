@@ -166,8 +166,12 @@ def _hook_step(h: "Harness", yes: bool, confirm) -> tuple[int, bool]:
         state = claude_hook.state(f, cmd)
         if state == "present":
             return 0, False
-        if state == "unreadable":
-            claude_hook.ensure(f, cmd)                  # raises the OSError that names the problem
+        if state == "unreadable":                      # never written; and never a failure — install.sh runs
+            try:                                        # register under set -e, and the registration itself is done
+                claude_hook.ensure(f, cmd)              # raises the OSError that names the problem
+            except OSError as e:
+                print(f"{h.name}: session-start hook not added: {e} — see SETUP.md#harnesses")
+                return 0, False
         if not confirm(f"add a session-start hook to {f} (one line to you when a folder has no memory store)?", yes):
             print(f"session-start hook not added to {f}"); return 0, False
         claude_hook.ensure(f, cmd)

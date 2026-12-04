@@ -66,3 +66,26 @@ def test_remove_takes_only_ours_and_drops_an_emptied_list(tmp_path):
     assert json.loads(f.read_text()) == {"model": "x"}
     assert claude_hook.remove(f) is False
     assert claude_hook.remove(tmp_path / "missing.json") is False
+
+
+def test_a_symlinked_settings_file_is_written_through_and_keeps_its_mode(tmp_path):
+    """A dotfiles-managed settings.json stays a link, and a 0600 file stays 0600."""
+    real = tmp_path / "dotfiles" / "settings.json"; real.parent.mkdir()
+    real.write_text('{"model": "x"}'); real.chmod(0o600)
+    link = tmp_path / "settings.json"; link.symlink_to(real)
+    assert claude_hook.ensure(link, CMD) is True
+    assert link.is_symlink() and (real.stat().st_mode & 0o777) == 0o600
+    assert json.loads(real.read_text())["hooks"] == {"SessionStart": [OURS]}
+    assert claude_hook.remove(link) is True
+    assert link.is_symlink() and json.loads(real.read_text()) == {"model": "x"}
+    assert (real.stat().st_mode & 0o777) == 0o600
+
+
+def test_an_odd_hook_shape_reads_as_unreadable_not_a_crash(tmp_path):
+    """A hand-made entry whose `hooks` is not a list must not raise out of state() — uninstall calls it."""
+    f = tmp_path / "settings.json"
+    for odd in ('{"hooks": {"SessionStart": [{"hooks": 5}]}}', '{"hooks": {"SessionStart": [{"hooks": [5]}]}}',
+                '{"hooks": {"SessionStart": [7]}}'):
+        f.write_text(odd)
+        assert claude_hook.state(f, CMD) in ("absent", "unreadable")
+        assert claude_hook.remove(f) is False and f.read_text() == odd

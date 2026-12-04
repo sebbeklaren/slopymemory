@@ -3,8 +3,10 @@
 agent. Ours is found by its command (ending in `slopymem session-notice`), never by position; every other key and
 hook is left as it was, and a file that does not parse is refused, never overwritten."""
 import json
-import os
+import stat
 from pathlib import Path
+
+from .. import paths
 
 SUFFIX = "slopymem session-notice"
 EVENT = "SessionStart"
@@ -34,8 +36,9 @@ def _load(f: Path) -> dict:
 
 
 def _ours(group) -> bool:
-    return isinstance(group, dict) and any(isinstance(h, dict) and str(h.get("command", "")).endswith(SUFFIX)
-                                           for h in group.get("hooks", []) or [])
+    handlers = group.get("hooks") if isinstance(group, dict) else None
+    return isinstance(handlers, list) and any(isinstance(h, dict) and str(h.get("command", "")).endswith(SUFFIX)
+                                              for h in handlers)
 
 
 def state(f: Path, cmd: str) -> str:
@@ -55,10 +58,11 @@ def _entry(cmd: str) -> dict:
 
 
 def _write(f: Path, data: dict) -> None:
-    f.parent.mkdir(parents=True, exist_ok=True)
-    tmp = f.with_name(f.name + ".slopymem-tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n")
-    os.replace(tmp, f)
+    """Through a symlink (a dotfiles-managed settings.json stays a link) and keeping the file's exact mode."""
+    target = f.resolve() if f.is_symlink() else f
+    target.parent.mkdir(parents=True, exist_ok=True)
+    mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else None
+    paths.write_atomic_with_mode(target, json.dumps(data, indent=2) + "\n", mode)
 
 
 def ensure(f: Path, cmd: str) -> bool:

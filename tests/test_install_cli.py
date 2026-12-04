@@ -565,14 +565,6 @@ def test_register_asks_before_the_hook_and_a_no_leaves_the_file(tmp_home, tmp_pa
     assert f"add a session-start hook to {settings}" in out and not settings.exists()
 
 
-def test_register_reports_an_unreadable_settings_file_and_leaves_it(tmp_home, tmp_path, monkeypatch):
-    ran = []
-    h, settings = _hook_harness(tmp_path, monkeypatch, ran)
-    settings.write_text("{ broken")
-    code, out = run(["register", "--detected", "--yes"])
-    assert code == 1 and "does not parse" in out and settings.read_text() == "{ broken"
-
-
 def test_uninstall_lists_and_removes_the_session_hook(tmp_home, tmp_path, monkeypatch, fake_pg):
     from slopymemory.harnesses import claude_hook
     _installed_home(tmp_home, tmp_path, monkeypatch, fake_pg)
@@ -586,3 +578,14 @@ def test_uninstall_lists_and_removes_the_session_hook(tmp_home, tmp_path, monkey
     assert f"session-start hook removed from {settings}" in out
     import json
     assert json.loads(settings.read_text()) == {"model": "x"}
+
+
+def test_a_broken_settings_file_does_not_fail_register_and_is_left_alone(tmp_home, tmp_path, monkeypatch):
+    """install.sh runs `register --detected --yes` under set -e: a hand-broken settings.json must not stop the install
+    The hook is not added, the reason is said, the file is untouched."""
+    ran = []
+    h, settings = _hook_harness(tmp_path, monkeypatch, ran)
+    settings.write_text("{ broken")
+    code, out = run(["register", "--detected", "--yes"])
+    assert code == 0 and "does not parse" in out and "session-start hook not added" in out
+    assert settings.read_text() == "{ broken" and ran == [["h-add", harnesses.launcher_path()]]
