@@ -76,6 +76,51 @@ async def test_init_mode_offers_memory_init_then_switches_to_the_store(tmp_home,
             server.stop(Store.load("fresh"))
 
 
+async def _modern_init(repo, tmp_home, listen: bool):
+    """A client on the listen-era protocol (MODERN_PROTOCOL_VERSIONS), as Claude Code connects: there a tool-list change reaches the client
+    only over a subscriptions/listen stream it opened."""
+    import anyio
+    from mcp.client.client import Client
+    from mcp.shared.subscriptions import ToolsListChanged
+    from mcp_types.version import MODERN_PROTOCOL_VERSIONS
+    params = launcher_params(repo, tmp_home, SLOPYMEM_FAKE_PG="1")
+    async with Client(params, mode="auto") as c:          # discover, as Claude Code does
+        assert c.protocol_version in MODERN_PROTOCOL_VERSIONS
+        assert c.server_capabilities.tools.list_changed is True
+        assert [t.name for t in (await c.list_tools()).tools] == ["memory_init"]
+        if not listen:
+            res = await c.call_tool("memory_init", {"name": "fresh"})
+            assert "created store fresh" in res.content[0].text
+        else:
+            async with c.listen(tools_list_changed=True) as sub:
+                res = await c.call_tool("memory_init", {"name": "fresh"})
+                assert "created store fresh" in res.content[0].text
+                with anyio.fail_after(10):
+                    event = await sub.__anext__()
+                assert isinstance(event, ToolsListChanged)
+        return [t.name for t in (await c.list_tools()).tools]
+
+
+async def test_a_modern_client_sees_the_tools_change_after_memory_init(tmp_home, tmp_path):
+    repo = tmp_path / "fresh"; repo.mkdir()
+    try:
+        names = await _modern_init(repo, tmp_home, listen=True)
+        assert names == ["memory_ping", "memory_slow", "memory_session"]
+    finally:
+        if Store.exists("fresh"):
+            server.stop(Store.load("fresh"))
+
+
+async def test_memory_init_succeeds_on_a_modern_client_that_never_listens(tmp_home, tmp_path):
+    repo = tmp_path / "fresh"; repo.mkdir()
+    try:
+        names = await _modern_init(repo, tmp_home, listen=False)
+        assert names == ["memory_ping", "memory_slow", "memory_session"]
+    finally:
+        if Store.exists("fresh"):
+            server.stop(Store.load("fresh"))
+
+
 async def test_when_the_machine_cannot_provision_list_tools_notes_it_and_init_fails(tmp_home, tmp_path):
     """A machine that cannot provision must say so at list_tools time, before any call — and memory_init
     must still refuse, pointing at the same doc anchor."""

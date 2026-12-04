@@ -19,6 +19,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.server.lowlevel import NotificationOptions, Server
 from mcp.server.stdio import stdio_server
+from mcp.server.subscriptions import InMemorySubscriptionBus, ListenHandler, ToolsListChanged
 from mcp.shared.exceptions import MCPError
 from . import SERVER_NAME, anchors, embedded_pg, paths, server as srv, updates
 from .embedded_pg import EmbeddedPostgres
@@ -147,7 +148,12 @@ class Launcher:
         self._reconnecting = asyncio.Lock()    # concurrent callers that found the same loss share one attempt
         self._noticed = False                  # the update notice rides on this session's first tool reply only
         self._takes_files: tuple[object, bool] | None = None   # (upstream session, whether its tools accept files)
+        # At the listen-era protocol (the one Claude Code negotiates) a tools/list_changed reaches a client only over a
+        # subscriptions/listen stream it opened, and listChanged is advertised only when that is served: without
+        # this handler the tools memory_init brings never appear until the harness restarts.
+        self.bus = InMemorySubscriptionBus()
         self.server = Server(SERVER_NAME, instructions=USAGE_RULES,
+                             on_subscriptions_listen=ListenHandler(self.bus),
                              on_list_tools=self._on_list_tools, on_call_tool=self._on_call_tool,
                              on_list_prompts=self._on_list_prompts, on_list_resources=self._on_list_resources,
                              on_read_resource=self._on_read_resource)
@@ -440,7 +446,8 @@ class Launcher:
         await self.ready.wait()
         if self.upstream is None:
             raise RuntimeError(self.failure or "the store's server did not come up — see SETUP.md#servers")
-        await ctx.session.send_tool_list_changed()
+        await ctx.session.send_tool_list_changed()      # handshake-era clients (the SDK drops it in the listen era)
+        await self.bus.publish(ToolsListChanged())       # listen-era clients, over their subscriptions/listen stream
         return [types.TextContent(type="text", text=f"created store {store.name} for {self.cwd} "
                                   f"(database {store.database} on the {store.postgres} Postgres, port {store.port}); "
                                   f"the memory tools are now available")]
