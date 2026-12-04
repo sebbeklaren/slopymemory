@@ -105,6 +105,11 @@ def test_registered_reads_a_non_dict_config_or_entry_as_not_registered_with_a_no
 
 # --- the offer line's second layer: the line is updated in place, never appended twice ---
 
+def _current_hook(home: Path) -> None:
+    from slopymemory.harnesses import claude_hook
+    claude_hook.ensure(home / ".claude" / "settings.json", harnesses.hook_command())
+
+
 def _registration_flow(tmp_path, monkeypatch, registered: bool):
     monkeypatch.setenv("HOME", str(tmp_path))
     (tmp_path / ".claude.json").write_text('{"mcpServers": {"memory": {"command": "/x/slopymem-mcp"}}}')
@@ -392,6 +397,7 @@ def test_a_failed_remove_during_the_rename_says_both_names_are_registered(tmp_pa
 
 def test_a_current_registration_asks_nothing(tmp_path, monkeypatch, capsys):
     ran = _migration(tmp_path, monkeypatch, '{"mcpServers": {"slopymemory": {"command": "/x/slopymem-mcp"}}}')
+    _current_hook(tmp_path)                                    # current = the line AND the session-start hook
     assert harnesses.register("claude-code", yes=False) == 0
     assert ran == [] and "rename" not in capsys.readouterr().out
 
@@ -660,6 +666,7 @@ def test_register_prints_the_summary_after_a_fresh_registration(tmp_path, monkey
 def test_register_prints_no_summary_when_nothing_changed(tmp_path, monkeypatch, capsys):
     f = _registration_flow(tmp_path, monkeypatch, registered=True)
     f.write_text(harnesses.OFFER_LINE + "\n")          # already the current line: nothing to update
+    _current_hook(tmp_path)                            # and the session-start hook in place
     assert harnesses.register("claude-code", yes=True) == 0
     out = capsys.readouterr().out
     assert "already registered" in out

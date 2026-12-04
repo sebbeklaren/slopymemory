@@ -543,6 +543,9 @@ def cmd_uninstall(a) -> int:
     to_unregister = [h for h in harnesses.detected() if h.registered(lp)]
     offer_files = [(h, h.instructions_file()) for h in harnesses.KNOWN if h.instructions_file is not None
                    and harnesses.offer_line_state(h.instructions_file(), h.offer_line) != "absent"]
+    from .harnesses import claude_hook
+    hook_files = [(h, h.session_hook()) for h in harnesses.KNOWN if h.session_hook is not None
+                  and claude_hook.state(h.session_hook(), "") in ("present", "stale")]
     # harness-memory state can be unreadable for reasons that have nothing to do with slopymemory (a
     # malformed ~/.claude/settings.json the user broke by hand, a permissions problem) — that must never
     # block uninstall for a user who may never have touched harness-memory. It is said and left alone.
@@ -560,7 +563,7 @@ def cmd_uninstall(a) -> int:
     codex_kept = (not hm_unreadable and hm_status.get("codex", "").startswith("unknown (")
                   and hm.has_record("codex"))
     names = ", ".join(st.name for st in stores) or "none"
-    if not home.exists() and not to_unregister and not offer_files and not to_restore and not hm_unreadable and not codex_kept:
+    if not home.exists() and not to_unregister and not offer_files and not hook_files and not to_restore and not hm_unreadable and not codex_kept:
         print(f"nothing to uninstall: {home} does not exist and no harness has the launcher registered"); return 0
     print("uninstall will remove:")
     if hm_unreadable:
@@ -575,6 +578,8 @@ def cmd_uninstall(a) -> int:
     print(f"  the venv {venv}" + ("" if venv.exists() else " (not there)"))
     print("  harness registrations: " + (", ".join(h.name for h in to_unregister) or "none"))
     print("  the offer line in: " + (", ".join(str(f) for _, f in offer_files) or "none present"))
+    for _, f in hook_files:
+        print(f"  the session-start hook in {f}")
     print(f"  {logs} and {reg}")
     if a.data:
         print(f"  --data: the databases of {len(stores)} store(s) ({names}), then {stores_dir} and {pgdir}")
@@ -635,6 +640,12 @@ def cmd_uninstall(a) -> int:
                 print(f"offer line removed from {f}")
         except OSError as e:
             rc = fail(f"{h.name}: the offer line could not be removed from {f}: {e} — see SETUP.md#harnesses")
+    for h, f in hook_files:
+        try:
+            if claude_hook.remove(f):
+                print(f"session-start hook removed from {f}")
+        except OSError as e:
+            rc = fail(f"{h.name}: the session-start hook could not be removed from {f}: {e} — see SETUP.md#harnesses")
     rc |= _rmtree(logs)
     if reg.exists():
         try:

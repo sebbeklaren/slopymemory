@@ -47,6 +47,7 @@ def test_a_detected_unregistered_harness_lists_its_exact_command_and_the_line(tm
     lp = str(tmp_path / "home" / "venv" / "bin" / "slopymem-mcp")
     assert p["harnesses"] == [{"id": "h1", "name": "Harness One", "registered": False,
                                "config": "~/.h1/config.json", "instructions_file": str(tmp_path / "AGENT_RULES.md"),
+                               "session_hook_file": None,
                                "changes": [f"run: h1 mcp add slopymemory {lp}",
                                            f"add one line to {tmp_path / 'AGENT_RULES.md'}"]}]
 
@@ -211,3 +212,29 @@ def test_a_failure_while_planning_is_reported_as_json_not_a_traceback(tmp_path, 
 def test_unknown_package_sizes_mark_the_total_incomplete(tmp_path, quiet):
     pk = next(d for d in _plan(tmp_path, [])["downloads"] if d["what"] == "packages")
     assert pk["unknown_size"] and pk["bytes_complete"] is False
+
+
+def _hook_harness(tmp_path, *, hook_present=False) -> Harness:
+    from slopymemory.harnesses import claude_hook
+    settings = tmp_path / "settings.json"
+    if hook_present:
+        claude_hook.ensure(settings, claude_hook.command(str(tmp_path / "home" / "venv" / "bin" / "slopymem")))
+    h = _harness(tmp_path, registered=True, line_present=True)
+    h.session_hook = lambda: settings
+    return h
+
+
+def test_a_harness_that_takes_hooks_lists_the_session_hook(tmp_path, quiet):
+    p = _plan(tmp_path, [_hook_harness(tmp_path)])
+    entry = p["harnesses"][0]
+    assert entry["session_hook_file"] == str(tmp_path / "settings.json")
+    assert entry["changes"] == [f"add a SessionStart hook to {tmp_path / 'settings.json'} running "
+                                f"{tmp_path / 'home' / 'venv' / 'bin' / 'slopymem'} session-notice "
+                                "(prints one line when a session starts in a folder with no memory store)"]
+
+
+def test_a_present_session_hook_changes_nothing_and_a_harness_without_hooks_has_none(tmp_path, quiet):
+    p = _plan(tmp_path, [_hook_harness(tmp_path, hook_present=True)])
+    assert p["harnesses"][0]["changes"] == []
+    p = _plan(tmp_path, [_harness(tmp_path, registered=True, line_present=True)])
+    assert p["harnesses"][0]["session_hook_file"] is None

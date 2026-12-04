@@ -140,10 +140,42 @@ class Harness:
     # on the name `memory`: a foreign server registered as `memory` is not ours and is never touched.
     registered_as: Callable[[str], str | None] | None = None
     unregister_cmd: Callable[[str], list[str]] | None = None   # takes that name; the inverse of register_cmd, for `slopymem uninstall`
+    # The settings file that takes a session-start hook (Claude Code's settings.json), or None: the hook tells the
+    # USER when a session starts in a folder without a store — not only the agent (see session_notice).
+    session_hook: Callable[[], Path] | None = None
 
 
 def launcher_path() -> str:
     return str(paths.venv_python().parent / "slopymem-mcp")
+
+
+def hook_command() -> str:
+    """The session-start hook's command: the venv's own `slopymem`, so it never depends on PATH."""
+    from . import claude_hook
+    return claude_hook.command(str(paths.venv_python().parent / "slopymem"))
+
+
+def _hook_step(h: "Harness", yes: bool, confirm) -> tuple[int, bool]:
+    """Offer (and on a yes, add or update) the session-start hook. (rc, changed): rc 1 when the file cannot be read
+    or written; a declined hook is not a failure."""
+    from . import claude_hook
+    if h.session_hook is None:
+        return 0, False
+    f, cmd = h.session_hook(), hook_command()
+    try:
+        state = claude_hook.state(f, cmd)
+        if state == "present":
+            return 0, False
+        if state == "unreadable":
+            claude_hook.ensure(f, cmd)                  # raises the OSError that names the problem
+        if not confirm(f"add a session-start hook to {f} (one line to you when a folder has no memory store)?", yes):
+            print(f"session-start hook not added to {f}"); return 0, False
+        claude_hook.ensure(f, cmd)
+    except OSError as e:
+        print(f"{h.name}: the session-start hook could not be added: {e} — see SETUP.md#harnesses", file=sys.stderr)
+        return 1, False
+    print(f"session-start hook {'updated in' if state == 'stale' else 'added to'} {f}")
+    return 0, True
 
 
 from . import claude_code, codex, pi  # noqa: E402
@@ -207,10 +239,11 @@ def _register_one(h: Harness, lp: str, yes: bool, confirm) -> tuple[int, bool]:
         # re-run of `slopymem register` is how a machine that registered under an older line gets the
         # current one. A current line asks nothing.
         print(f"{h.name}: already registered")
+        step_rc, step_changed = 0, False
         if h.instructions_file:
             step_rc, step_changed = _offer_line_step(h, yes, confirm, quiet_when_present=True)
-            return step_rc, renamed or step_changed
-        return 0, renamed
+        hook_rc, hook_changed = _hook_step(h, yes, confirm)
+        return step_rc | hook_rc, renamed or step_changed or hook_changed
     if h.register_cmd is None:
         print(f"{h.name}: register by hand: {h.config_hint}"); return 0, False
     cmd = h.register_cmd(lp)
@@ -222,10 +255,11 @@ def _register_one(h: Harness, lp: str, yes: bool, confirm) -> tuple[int, bool]:
     except (subprocess.CalledProcessError, FileNotFoundError) as e:
         print(f"{h.name}: registration failed: {e} — see SETUP.md#harnesses", file=sys.stderr)
         return 1, False
+    step_rc = 0
     if h.instructions_file:
-        step_rc, step_changed = _offer_line_step(h, yes, confirm)     # an unwritable file is a failure here too, not only a message
-        return step_rc, True
-    return 0, True
+        step_rc, _ = _offer_line_step(h, yes, confirm)     # an unwritable file is a failure here too, not only a message
+    hook_rc, _ = _hook_step(h, yes, confirm)
+    return step_rc | hook_rc, True
 
 
 def register(harness_id: str | None, yes: bool, print_summary: bool = True) -> int:
@@ -349,7 +383,10 @@ def summary() -> list[str]:
         # Compare with the line for the name this harness is ACTUALLY registered under — register writes that line,
         # so comparing with the default name's line would call the line register just wrote "earlier".
         name = (h.registered_as(lp) if h.registered_as is not None else None) or SERVER_NAME
-        state = offer_line_state(f, trigger_line(name))
+        try:
+            state = offer_line_state(f, trigger_line(name))
+        except OSError:                                # unreadable: register already said so; the summary never raises
+            continue
         if state == "present":
             files.append(str(f))
         elif state == "stale":
@@ -358,6 +395,10 @@ def summary() -> list[str]:
         lines.append(f"  Added one line to: {', '.join(files)}  (tells the agent when to use memory)")
     if stale_files:
         lines.append(f"  An earlier line is in: {', '.join(stale_files)} — slopymem register updates it")
+    from . import claude_hook
+    for h in reg:
+        if h.session_hook is not None and claude_hook.state(h.session_hook(), hook_command()) == "present":
+            lines.append(f"  Added a session-start hook to: {h.session_hook()}  (tells you when a folder has no memory store)")
 
     try:
         hm_status = hm.status()

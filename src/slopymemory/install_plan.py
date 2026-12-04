@@ -101,6 +101,15 @@ def _harness_changes(h, launcher: str) -> list[str]:
             changes.append(f"replace the slopymemory line in {f}")
         elif state == "absent":
             changes.append(f"add one line to {f}")
+    if h.session_hook is not None:                                                    # _hook_step
+        from .harnesses import claude_hook
+        hf, cmd = h.session_hook(), claude_hook.command(str(Path(launcher).parent / "slopymem"))
+        state = claude_hook.state(hf, cmd)
+        if state == "unreadable":
+            changes.append(f"none to {hf}: it does not parse, so the SessionStart hook would not be added (register says why)")
+        elif state != "present":
+            changes.append(f"{'update the' if state == 'stale' else 'add a'} SessionStart hook {'in' if state == 'stale' else 'to'} "
+                           f"{hf} running {cmd} (prints one line when a session starts in a folder with no memory store)")
     return changes
 
 
@@ -154,6 +163,7 @@ def plan(venv: Path, home: Path, *, harness: bool = True, postgres: str | None =
                                      "nothing about you is sent. Off: --no-update-check"},
             "harnesses": [{"id": h.id, "name": h.name, "registered": h.registered(launcher), "config": h.config_hint,
                            "instructions_file": str(h.instructions_file()) if h.instructions_file else None,
+                           "session_hook_file": str(h.session_hook()) if h.session_hook else None,
                            "changes": _harness_changes(h, launcher)} for h in found],
             "downloads": downloads, "free_bytes_needed": st.MIN_FREE_BYTES, "free_bytes": free,
             "blockers": blockers}

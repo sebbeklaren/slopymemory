@@ -528,3 +528,61 @@ def test_uninstall_preview_names_a_codex_record_left_in_place_when_its_state_is_
     assert "Codex" in head and "unknown" in head and "codex is broken" in head
     assert "restore by hand" in head
     assert "codex features enable memories" in head
+
+
+# --- the session-start hook (a harness with a settings file for hooks: Claude Code) --------------------------------
+
+def _hook_harness(tmp_path, monkeypatch, ran, registered=False):
+    def runner(cmd, **kw): ran.append(list(cmd))
+    monkeypatch.setattr(harnesses.subprocess, "run", runner)
+    settings = tmp_path / "settings.json"
+    h = Harness(id="h", name="H", detect=lambda: True, registered=lambda lp: registered,
+                registered_as=lambda lp: "slopymemory" if registered else None,
+                register_cmd=lambda lp: ["h-add", lp], unregister_cmd=lambda name: ["h-remove", name],
+                config_hint="h hint", instructions_file=None, session_hook=lambda: settings)
+    monkeypatch.setattr(harnesses, "KNOWN", [h])
+    return h, settings
+
+
+def test_register_adds_the_session_hook_once(tmp_home, tmp_path, monkeypatch):
+    from slopymemory.harnesses import claude_hook
+    ran = []
+    h, settings = _hook_harness(tmp_path, monkeypatch, ran)
+    code, out = run(["register", "--detected", "--yes"])
+    assert code == 0 and f"session-start hook added to {settings}" in out
+    assert claude_hook.state(settings, harnesses.hook_command()) == "present"
+    assert harnesses.hook_command().endswith("/venv/bin/slopymem session-notice")
+    h2, _ = _hook_harness(tmp_path, monkeypatch, ran, registered=True)
+    code, out = run(["register", "--detected", "--yes"])
+    assert code == 0 and "hook added" not in out
+    assert any("session-start hook" in l and str(settings) in l for l in harnesses.summary())
+
+
+def test_register_asks_before_the_hook_and_a_no_leaves_the_file(tmp_home, tmp_path, monkeypatch):
+    ran = []
+    h, settings = _hook_harness(tmp_path, monkeypatch, ran)
+    code, out = run(["register", "--detected"], stdin="y\nn\n")
+    assert f"add a session-start hook to {settings}" in out and not settings.exists()
+
+
+def test_register_reports_an_unreadable_settings_file_and_leaves_it(tmp_home, tmp_path, monkeypatch):
+    ran = []
+    h, settings = _hook_harness(tmp_path, monkeypatch, ran)
+    settings.write_text("{ broken")
+    code, out = run(["register", "--detected", "--yes"])
+    assert code == 1 and "does not parse" in out and settings.read_text() == "{ broken"
+
+
+def test_uninstall_lists_and_removes_the_session_hook(tmp_home, tmp_path, monkeypatch, fake_pg):
+    from slopymemory.harnesses import claude_hook
+    _installed_home(tmp_home, tmp_path, monkeypatch, fake_pg)
+    ran = []
+    h, settings = _hook_harness(tmp_path, monkeypatch, ran, registered=True)
+    settings.write_text('{"model": "x"}')
+    claude_hook.ensure(settings, harnesses.hook_command())
+    code, out = run(["uninstall"], stdin="y\ny\n")
+    head = out[:out.index("remove these?")]
+    assert code == 0 and f"the session-start hook in {settings}" in head
+    assert f"session-start hook removed from {settings}" in out
+    import json
+    assert json.loads(settings.read_text()) == {"model": "x"}
