@@ -128,6 +128,13 @@ def cmd_status(a) -> int:
     return 0
 
 
+def cmd_session_notice(a) -> int:
+    """A harness's session-start hook: see session_notice. Always exit 0 — a failing hook would cost every session."""
+    from . import session_notice
+    print(session_notice.output(sys.stdin.read()), end="")
+    return 0
+
+
 def cmd_list(a) -> int:
     try:
         reg = Registry.load()
@@ -677,6 +684,8 @@ def build() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true", required=True, help="the only output form (schema 1)")
     s.add_argument("--project", metavar="FOLDER", help="absolute path; default: the current folder")
     s.set_defaults(fn=cmd_status)
+    s = sub.add_parser("session-notice", help="for a harness's session-start hook: one line when the folder has no store")
+    s.set_defaults(fn=cmd_session_notice)
     s = sub.add_parser("start"); s.add_argument("store"); s.set_defaults(fn=cmd_start)
     s = sub.add_parser("stop"); s.add_argument("store", nargs="?"); s.add_argument("--all", action="store_true"); s.set_defaults(fn=cmd_stop)
     s = sub.add_parser("remove"); s.add_argument("store"); s.add_argument("--yes", action="store_true"); s.set_defaults(fn=cmd_remove)
