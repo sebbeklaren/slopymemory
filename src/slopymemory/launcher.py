@@ -27,7 +27,7 @@ from .provision import TEMPLATE_HINT, InitRefused, SystemPostgres, apply_init, c
 from .paths import ConfigError
 from .registry import Registry
 from .store import Store
-from .usage_rules import USAGE_RULES
+from .usage_rules import USAGE_RULES, no_store_instructions
 
 INIT_DESCRIPTION = (
     "This project has no memory store. Calling this creates one: a database and a state directory "
@@ -469,6 +469,7 @@ class Launcher:
             self._start_connecting(store)           # handshake first, the wait happens under the tools
         elif self.failure is None:
             self.ready.set()                       # init mode: answer immediately
+            self.server.instructions = no_store_instructions(self.cwd)   # read at the handshake, which comes next
         try:
             async with stdio_server() as (read, write):
                 # tools_changed=True: _init sends notifications/tools/list_changed once a store is

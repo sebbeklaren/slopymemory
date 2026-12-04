@@ -59,7 +59,10 @@ async def test_init_mode_offers_memory_init_then_switches_to_the_store(tmp_home,
                 init = await s.initialize()
                 assert init.server_info.name == "slopymemory"        # the distinct name, as registered
                 from slopymemory.usage_rules import USAGE_RULES
-                assert init.instructions == USAGE_RULES              # the rules ride the initialize result
+                # No store: the instructions say so first, then the same rules (they apply once memory_init ran).
+                assert init.instructions.startswith("MEMORY IS OFF IN THIS FOLDER")
+                assert str(repo) in init.instructions.split("\n\n")[0]
+                assert init.instructions.endswith(USAGE_RULES)
                 tools = (await s.list_tools()).tools
                 assert [t.name for t in tools] == ["memory_init"]
                 assert "Ask the user before calling it" in tools[0].description

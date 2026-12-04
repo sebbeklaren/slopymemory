@@ -63,12 +63,14 @@ def assert_init_mode(tools: list[str]) -> None:
         raise Deviation(f"expected the tool list ['memory_init'] from a project with no store, got {tools}", tools)
 
 
-def assert_rules(instructions: str | None) -> None:
-    """The installed launcher must send the usage rules verbatim — read from the INSTALLED package, so a build that
-    dropped or truncated them fails here, not silently in a user's session."""
-    from slopymemory.usage_rules import USAGE_RULES
-    if not instructions or instructions != USAGE_RULES:
-        raise Deviation("the launcher's initialize result did not carry the usage rules verbatim", instructions)
+def assert_rules(instructions: str | None, project: Path) -> None:
+    """The installed launcher must send, for a project with no store, the no-store notice and then the usage rules
+    verbatim — read from the INSTALLED package, so a build that dropped or truncated them fails here, not silently
+    in a user's session."""
+    from slopymemory.usage_rules import no_store_instructions
+    if not instructions or instructions != no_store_instructions(project):
+        raise Deviation("the launcher's initialize result did not carry the no-store notice and the usage rules verbatim",
+                        instructions)
 
 
 def assert_memory_tools(tools: list[str]) -> None:
@@ -154,8 +156,8 @@ async def _run(project: Path, launcher: str) -> int:
         async with ClientSession(read, write) as s:
             t0 = time.monotonic()
             init = await asyncio.wait_for(s.initialize(), CALL_TIMEOUT_S)
-            assert_rules(init.instructions)
-            _say("rules", t0, "the usage rules arrive with initialize")
+            assert_rules(init.instructions, project.resolve())
+            _say("rules", t0, "the no-store notice and the usage rules arrive with initialize")
             tools = [t.name for t in (await asyncio.wait_for(s.list_tools(), CALL_TIMEOUT_S)).tools]
             assert_init_mode(tools)
             _say("tools", t0, "memory_init only, as for a project with no store")

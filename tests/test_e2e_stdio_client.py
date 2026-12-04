@@ -77,12 +77,13 @@ def test_the_twelve_memories_are_distinct_and_the_expected_one_is_among_them():
     assert all(space in ("function", "semantic") for _, concepts in e2e.MEMORIES for space, _ in concepts)
 
 
-def test_rules_must_arrive_verbatim():
-    from slopymemory.usage_rules import USAGE_RULES
-    e2e.assert_rules(USAGE_RULES)
-    for bad in (None, "", USAGE_RULES[:-10], "some other server's instructions"):
+def test_rules_must_arrive_verbatim(tmp_path):
+    from slopymemory.usage_rules import USAGE_RULES, no_store_instructions
+    e2e.assert_rules(no_store_instructions(tmp_path), tmp_path)
+    for bad in (None, "", USAGE_RULES, no_store_instructions(tmp_path)[:-10], no_store_instructions(tmp_path / "other"),
+                "some other server's instructions"):
         with pytest.raises(e2e.Deviation, match="usage rules"):
-            e2e.assert_rules(bad)
+            e2e.assert_rules(bad, tmp_path)
 
 
 def test_the_rules_keep_their_load_bearing_sentences():

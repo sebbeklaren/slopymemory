@@ -25,3 +25,17 @@ If the memory tools fail or report the store unavailable, tell the user, and fal
 If the only memory tool is memory_init, this project has no memory yet: tell the user and offer to set it up.
 Never save passwords, keys or tokens; save where they live.
 """
+
+
+def no_store_notice(folder) -> str:
+    """The first thing an agent is told when its folder has no store — and, through a harness hook, what the user
+    is told. An agent that skims to the rules below must still have read this: memory is off, say so."""
+    return (f"MEMORY IS OFF IN THIS FOLDER: {folder} has no memory store, so nothing is saved or found here. Tell the "
+            "user this in your first reply, before other work, and offer to set one up with memory_init (only on their "
+            "yes). Never say memory is working until memory_init has succeeded and memory_save and memory_retrieve "
+            "are listed.")
+
+
+def no_store_instructions(folder) -> str:
+    """Init mode's instructions: the notice, then the same rules (they apply once memory_init has run)."""
+    return no_store_notice(folder) + "\n\n" + USAGE_RULES
