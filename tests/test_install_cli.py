@@ -3,7 +3,7 @@ temp home, a fake Postgres and fake harnesses. Nothing here touches the real hom
 import io, os, sys
 from pathlib import Path
 import pytest
-from slopymemory import cli, harnesses, install_steps, provision, server as srv
+from slopymemory import cli, harnesses, paths, install_steps, provision, server as srv
 from slopymemory.harnesses import Harness
 from slopymemory.store import Store
 
@@ -597,6 +597,8 @@ def _bin(tmp_path, monkeypatch, on_path=True):
     b = tmp_path / "ubin"
     monkeypatch.setenv("XDG_BIN_HOME", str(b))
     monkeypatch.setenv("PATH", (str(b) + os.pathsep if on_path else "") + "/usr/bin:/bin")
+    cmd = paths.home() / "venv" / "bin" / "slopymem"                  # the command the link points to must exist
+    cmd.parent.mkdir(parents=True, exist_ok=True); cmd.write_text("#!x\n")
     return b
 
 
@@ -693,3 +695,13 @@ def test_record_install_with_automatic_updates_keeps_the_daily_check_on(tmp_home
     tmp_home.mkdir(parents=True, exist_ok=True)
     assert cli.main(["record-install", "--source", str(tmp_path), "--update-check", "no", "--auto-update", "yes"]) == 0
     assert updates.read_install()["update_check"] is True
+
+
+def test_link_command_refuses_a_target_that_does_not_exist(tmp_home, tmp_path, monkeypatch):
+    b = _bin(tmp_path, monkeypatch)
+    py = tmp_path / "elsewhere" / "bin" / "python"; py.parent.mkdir(parents=True); py.write_text("")
+    monkeypatch.setenv("SLOPYMEM_PYTHON", str(py))                # no `slopymem` beside this interpreter
+    for argv in (["link-command", "--yes"], ["link-command", "--installer", "--yes"]):
+        code, out = run(argv)
+        assert code == 0 and f"slopymem not linked: {py.parent / 'slopymem'} does not exist" in out
+        assert len(out.strip().splitlines()) == 1 and not (b / "slopymem").is_symlink()

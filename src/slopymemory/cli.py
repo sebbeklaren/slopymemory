@@ -623,6 +623,9 @@ def cmd_link_command(a) -> int:
         if state == "absent" and not declined.exists():
             print(f"offer waiting: put slopymem on your PATH, a link in {b} (slopymem link-command)")
         return 0
+    if state in ("absent", "stale") and not target.exists():     # e.g. SLOPYMEM_PYTHON names an interpreter with no command beside it
+        print(f"slopymem not linked: {target} does not exist")
+        return 0
     if state == "present":
         print(f"slopymem is already linked in {b}")
     elif state in ("foreign", "blocked"):
