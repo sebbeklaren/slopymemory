@@ -192,3 +192,136 @@ def test_temp_files_left_by_a_killed_check_are_swept(home, tmp_path):
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
     updates.refresh(run=fake)
     assert not stale.exists()
+
+
+# --- automatic updates: the setting, the result, the lock, liveness, the manual blocker -------------------------
+
+def test_the_auto_update_setting_defaults_off_and_a_yes_turns_the_check_on(home, tmp_path):
+    updates.write_install(tmp_path, [], False, None)
+    assert updates.auto_update() is False
+    updates.set_auto(True)
+    assert updates.auto_update() is True and updates.read_install()["update_check"] is True
+    updates.set_auto(False)
+    assert updates.auto_update() is False
+    updates.write_install(tmp_path, [], True, None, auto_update=True)
+    assert updates.auto_update() is True
+
+
+def test_set_auto_without_a_valid_record_raises(home):
+    with pytest.raises(ValueError):
+        updates.set_auto(True)
+    assert not updates.install_file().exists()
+
+
+def test_untold_words_each_outcome_exactly_and_says_it_once_per_audience(home):
+    assert updates.untold("user") is None                      # no result file
+    updates.write_result({"from": "0.6.7", "to": "0.6.8", "outcome": "ok", "reason": None, "at": "t"})
+    ok = "slopymemory updated itself 0.6.7 → 0.6.8. What changed: slopymem update --notes"
+    assert updates.untold("user") == ok
+    assert updates.untold("user") is None
+    assert updates.untold("agent") == ok
+    assert updates.untold("agent") is None
+    updates.write_result({"from": "0.6.7", "to": "0.6.9", "outcome": "failed", "reason": "no network", "at": "t"})
+    assert updates.untold("agent") == "slopymemory could not update itself to 0.6.9: no network — run: slopymem update"
+    updates.write_result({"from": "0.6.7", "to": "0.6.9", "outcome": "blocked", "reason": "0.6.8: Manual update: x",
+                          "at": "t"})
+    assert updates.untold("user") == ("slopymemory 0.6.9 needs a manual update (0.6.8: Manual update: x) "
+                                      "— run: slopymem update")
+
+
+def test_untold_ignores_a_result_without_an_outcome_or_unreadable(home):
+    updates.write_result({"from": "a", "to": "b"})
+    assert updates.untold("user") is None
+    updates.result_file().write_text("{not json")
+    assert updates.read_result() == {} and updates.untold("agent") is None
+
+
+def test_untold_returns_the_line_even_when_the_mark_cannot_be_written(home, monkeypatch):
+    updates.write_result({"from": "1", "to": "2", "outcome": "ok", "reason": None, "at": "t"})
+    monkeypatch.setattr(updates.paths, "write_atomic", lambda *a, **k: (_ for _ in ()).throw(OSError("ro")))
+    assert "updated itself 1 → 2" in updates.untold("user")
+
+
+def test_a_second_holder_of_the_update_lock_gets_false(home):
+    assert updates.lock_file() == home / "update.lock"
+    with updates.hold_update_lock() as first:
+        assert first is True
+        with updates.hold_update_lock() as second:
+            assert second is False
+    with updates.hold_update_lock() as again:
+        assert again is True
+
+
+def test_the_lock_is_not_created_when_the_home_does_not_exist(tmp_home):
+    assert not tmp_home.exists()
+    with updates.hold_update_lock() as got:
+        assert got is False
+    assert not tmp_home.exists()
+
+
+def test_wait_for_update_is_true_when_free_or_released_and_false_on_timeout(home):
+    assert updates.wait_for_update(0.5) is True                # no lock file at all
+    import threading
+    with updates.hold_update_lock():
+        t0 = time.time()
+        assert updates.wait_for_update(0.5) is False
+        assert time.time() - t0 >= 0.45
+    assert updates.wait_for_update(0.5) is True
+
+    started = threading.Event()
+    release = threading.Event()
+
+    def hold():
+        with updates.hold_update_lock():
+            started.set()
+            release.wait(5)
+    th = threading.Thread(target=hold)
+    th.start()
+    started.wait(5)
+    threading.Timer(0.5, release.set).start()
+    assert updates.wait_for_update(5) is True
+    th.join()
+
+
+def _sleeper(*argv):
+    import sys
+    return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", *argv])
+
+
+def test_launchers_alive_finds_by_command_line_and_honours_exclude(home):
+    a, b, c = _sleeper("/x/bin/slopymem-mcp"), _sleeper("-m", "slopymemory.launcher"), _sleeper("unrelated")
+    try:
+        time.sleep(0.3)
+        found = updates.launchers_alive(set())
+        assert a.pid in found and b.pid in found and c.pid not in found
+        assert a.pid not in updates.launchers_alive({a.pid})
+    finally:
+        for p in (a, b, c):
+            p.kill()
+            p.wait()
+
+
+_LOG = """# Changelog
+
+## 0.6.9
+
+No store restart needed.
+
+- plain
+
+## 0.6.8
+
+Manual update: run the installer by hand, the layout changed.
+
+- thing
+
+## 0.6.7
+
+No store restart needed.
+"""
+
+
+def test_manual_blocker_names_the_first_manual_section_after_the_installed_one():
+    assert updates.manual_blocker(_LOG, "0.6.7", "0.6.9") == "0.6.8: Manual update: run the installer by hand, the layout changed."
+    assert updates.manual_blocker(_LOG, "0.6.8", "0.6.9") is None
+    assert updates.manual_blocker(_LOG, "0.6.7", "0.6.7") is None
