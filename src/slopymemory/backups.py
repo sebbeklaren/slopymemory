@@ -3,6 +3,7 @@ never be the only copy of the data. `<state>/code-version` records the version t
 it is absent or older than the installed one, `pg_dump` writes `<home>/backups/<store>/<old-version>.dump` first."""
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -11,6 +12,7 @@ from . import paths, updates
 from .store import Store
 
 KEEP = 2
+PG_ROOT = Path("/usr/lib/postgresql")      # Debian layout: one folder per installed major
 
 
 class BackupFailed(RuntimeError):
@@ -47,6 +49,12 @@ def _binary(store: Store) -> str:
         if embedded_pg.BIN is None:
             raise BackupFailed("the embedded Postgres binaries are not installed")
         return str(Path(embedded_pg.BIN) / "pg_dump")
+    # pg_dump refuses a server newer than itself, and PATH's is the distro wrapper's default major: the highest installed wins
+    root = Path(os.environ.get("SLOPYMEM_PG_ROOT") or PG_ROOT)     # the env names another tree for tests: launcher subprocesses cannot be patched
+    majors = sorted((int(d.name) for d in root.glob("*") if d.name.isdigit() and (d / "bin" / "pg_dump").exists()),
+                    reverse=True) if root.is_dir() else []
+    if majors:
+        return str(root / str(majors[0]) / "bin" / "pg_dump")
     found = shutil.which("pg_dump")
     if found is None:
         raise BackupFailed("pg_dump not found on PATH")

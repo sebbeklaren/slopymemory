@@ -76,4 +76,5 @@ def fake_pg_dump(tmp_path, monkeypatch):
     exe.write_text('#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = "-f" ] && out="$2"; shift; done\necho stub > "$out"\n')
     exe.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    monkeypatch.setenv("SLOPYMEM_PG_ROOT", str(tmp_path / "no_pg_root"))      # the machine's own majors must not win over the stub
     return exe

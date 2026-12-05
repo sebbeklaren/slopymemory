@@ -84,6 +84,7 @@ def test_dump_failure_names_the_first_stderr_line_and_leaves_no_file(tmp_home, f
 def test_dump_without_pg_dump_on_path_fails_named(tmp_home, free_port, monkeypatch):
     st = _store(tmp_home, free_port)
     monkeypatch.setenv("PATH", str(tmp_home))
+    monkeypatch.setenv("SLOPYMEM_PG_ROOT", str(tmp_home / "none"))
     with pytest.raises(backups.BackupFailed, match="pg_dump not found on PATH"):
         backups.dump(st, run=FakeRun())
 
@@ -134,6 +135,7 @@ def test_a_version_bump_dumps_named_by_the_old_version(tmp_home, free_port, monk
 def test_a_failed_backup_refuses_the_start_with_the_reason_and_marks_nothing(tmp_home, free_port, monkeypatch):
     st = _store(tmp_home, free_port)
     monkeypatch.setenv("PATH", str(tmp_home))
+    monkeypatch.setenv("SLOPYMEM_PG_ROOT", str(tmp_home / "none"))
     spawned = []
     monkeypatch.setattr(server, "spawn_detached", lambda s: spawned.append(s))
     with pytest.raises(server.ServerNotUp) as e:
@@ -147,3 +149,38 @@ def test_a_server_already_up_is_not_dumped(tmp_home, free_port, fake_http_server
     st = Store(name="u", dialect="coding", port=fake_http_server, database="u_db", postgres="system"); st.save()
     monkeypatch.setattr(backups, "dump", lambda s: pytest.fail("dumped a running store"))
     server.ensure_up(st)
+
+
+def _pg_tree(root, majors):
+    for m in majors:
+        exe = root / m / "bin" / "pg_dump"
+        exe.parent.mkdir(parents=True)
+        exe.write_text("#!/bin/sh\n")
+        exe.chmod(0o755)
+
+
+def test_a_system_store_prefers_the_highest_installed_major_pg_dump(tmp_home, free_port, tmp_path, monkeypatch):
+    st = _store(tmp_home, free_port)
+    _pg_tree(tmp_path / "pg", ["16", "18", "9"])
+    monkeypatch.setenv("SLOPYMEM_PG_ROOT", str(tmp_path / "pg"))
+    run = FakeRun()
+    backups.dump(st, run=run)
+    assert run.calls[0][0][0] == str(tmp_path / "pg" / "18" / "bin" / "pg_dump")
+
+
+def test_a_system_store_falls_back_to_path_without_an_installed_major(tmp_home, free_port, tmp_path, fake_pg_dump, monkeypatch):
+    st = _store(tmp_home, free_port)
+    (tmp_path / "pg").mkdir()
+    monkeypatch.setenv("SLOPYMEM_PG_ROOT", str(tmp_path / "pg"))
+    run = FakeRun()
+    backups.dump(st, run=run)
+    assert run.calls[0][0][0] == str(fake_pg_dump)
+
+
+def test_a_folder_that_is_not_a_major_number_is_ignored(tmp_home, free_port, tmp_path, fake_pg_dump, monkeypatch):
+    st = _store(tmp_home, free_port)
+    _pg_tree(tmp_path / "pg", ["notanumber"])
+    monkeypatch.setenv("SLOPYMEM_PG_ROOT", str(tmp_path / "pg"))
+    run = FakeRun()
+    backups.dump(st, run=run)
+    assert run.calls[0][0][0] == str(fake_pg_dump)
