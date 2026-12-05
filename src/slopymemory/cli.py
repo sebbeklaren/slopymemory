@@ -637,7 +637,8 @@ def cmd_link_command(a) -> int:
     elif a.installer and declined.exists():
         print(f"slopymem not linked: you said no earlier (slopymem link-command asks again); the command is {target}")
         return 0
-    elif not confirm(f"put slopymem on your PATH: link {b / cl.NAME} -> {target}?", a.yes):
+    elif not confirm(f"replace the slopymem link in {b} (it points to {os.readlink(b / cl.NAME)}) with one to {target}?"
+                     if state == "stale" else f"put slopymem on your PATH: link {b / cl.NAME} -> {target}?", a.yes):
         if a.installer and paths.home().is_dir():
             declined.write_text("no\n")          # every `slopymem update` re-runs the installer: ask once
         print(f"not linked; the command is {target}"); return 0

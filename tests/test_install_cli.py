@@ -717,3 +717,13 @@ def test_uninstall_removes_the_marks_that_only_an_update_may_carry_and_keeps_the
     code, out = run(["uninstall"], stdin="y\ny\n")
     assert code == 0 and not any((tmp_home / m).exists() for m in marks)
     assert Store.exists("one") and Store.exists("two")
+
+
+def test_link_command_words_the_stale_question_as_a_replacement(tmp_home, tmp_path, monkeypatch):
+    b = _bin(tmp_path, monkeypatch); b.mkdir()
+    old = tmp_path / "old" / "venv" / "bin" / "slopymem"
+    (b / "slopymem").symlink_to(old)
+    target = tmp_home / "venv" / "bin" / "slopymem"
+    code, out = run(["link-command"], stdin="n\n")
+    assert f"replace the slopymem link in {b} (it points to {old}) with one to {target}?" in out
+    assert os.readlink(b / "slopymem") == str(old)
