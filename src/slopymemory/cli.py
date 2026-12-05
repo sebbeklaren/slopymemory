@@ -875,6 +875,8 @@ def cmd_uninstall(a) -> int:
         except OSError as e:
             rc = fail(f"the command link {link_bin / cl.NAME} could not be removed: {e}")
     rc |= _rmtree(logs)
+    for mark in ("noticed", "command-link-declined", "update-result.json"):   # carried across an update, never across a reinstall
+        rc |= _rmtree(home / mark)
     if reg.exists():
         try:
             reg.unlink()

@@ -705,3 +705,15 @@ def test_link_command_refuses_a_target_that_does_not_exist(tmp_home, tmp_path, m
         code, out = run(argv)
         assert code == 0 and f"slopymem not linked: {py.parent / 'slopymem'} does not exist" in out
         assert len(out.strip().splitlines()) == 1 and not (b / "slopymem").is_symlink()
+
+
+def test_uninstall_removes_the_marks_that_only_an_update_may_carry_and_keeps_the_stores(tmp_home, tmp_path, monkeypatch, fake_pg):
+    monkeypatch.setenv("HOME", str(tmp_path)); monkeypatch.setattr(harnesses, "KNOWN", [])
+    monkeypatch.setenv("XDG_BIN_HOME", str(tmp_path / "ubin"))
+    _installed_home(tmp_home, tmp_path, monkeypatch, fake_pg)
+    marks = ("noticed", "command-link-declined", "update-result.json")
+    for m in marks:
+        (tmp_home / m).write_text("x\n")
+    code, out = run(["uninstall"], stdin="y\ny\n")
+    assert code == 0 and not any((tmp_home / m).exists() for m in marks)
+    assert Store.exists("one") and Store.exists("two")
