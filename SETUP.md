@@ -62,7 +62,9 @@ names and is never answered by `--yes`. `--yes` without `--data` is refused: the
   (`postgres = "system" | "embedded"`); `slopymem init --postgres …` chooses for a new store.
 - **the registry** — `~/.slopymemory/registry.toml`: directory prefix → store name. Longest prefix wins.
 - **the server** — one process per store, on `127.0.0.1:<port>` (`store.toml`), log at `~/.slopymemory/logs/<name>.log`.
-- **slopymem** — the command: `init`, `link`, `unlink`, `list`, `start`, `stop`, `doctor`, `scan-store`, `register`, `remove`;
+- **slopymem** — the command (`~/.slopymemory/venv/bin/slopymem`; the installer offers a link to it in `~/.local/bin`,
+  or `$XDG_BIN_HOME`, so that `slopymem` works by name — later `slopymem link-command`; it never edits a shell rc file
+  and never replaces a `slopymem` there that is not its own): `init`, `link`, `unlink`, `list`, `start`, `stop`, `doctor`, `scan-store`, `register`, `remove`;
   the installer's `install-postgres`, `install-model`; `uninstall`.
 - **the model** — `nomic-embed-text-v1.5` at ONE pinned revision (`AM_EMBED_REVISION`), and the code repository its
   classes come from (`nomic-bert-2048`) at its own pin (`AM_EMBED_CODE_REVISION`), both in `~/.cache/huggingface/hub`.
@@ -161,7 +163,8 @@ the same way.
 `config` file, its `instructions_file`, its `session_hook_file` (or null), whether it is `registered`, and the exact `changes` — every command it would
 run, including a rename of an older registration, the line it would add or replace, and the session-start hook), `downloads` (what, and
 `bytes` when known; `bytes_complete` is false when a package index publishes no size), `update_check` (what the daily
-check sends, and the flag that turns it off), `free_bytes_needed` and `free_bytes`, and `blockers` (why the install
+check sends, and the flag that turns it off), `command_link` (`path`, `target`, `state`: absent | present | stale | foreign | blocked, and `on_path`),
+`free_bytes_needed` and `free_bytes`, and `blockers` (why the install
 would stop). It writes nothing and runs no installer, but it may ask the package indexes for wheel sizes the lock does
 not carry. The same flags as the install
 (`--postgres`, `--no-harness`, `--no-update-check`) change the plan the same way. `./install.sh --yes` with those

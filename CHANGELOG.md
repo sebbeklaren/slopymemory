@@ -3,6 +3,15 @@
 What a user of slopymemory notices, newest first. A release that changes the code the store servers run says so:
 restart each running store with `slopymem stop <name>` and `slopymem start <name>`.
 
+## 0.6.7
+
+No store restart needed: the installer and the command changed.
+
+- `slopymem` works by name after an install: the installer offers (asks first) to put a link to it in `~/.local/bin`
+  (or `$XDG_BIN_HOME`). It never edits your shell's rc files; when that folder is not on your PATH it tells you the
+  line to add. A `slopymem` there that is not slopymemory's is left alone. Later: `slopymem link-command`.
+  `install.sh --plan` lists it under `command_link`; `slopymem uninstall` removes the link.
+
 ## 0.6.6
 
 No store restart needed: the launcher and the command changed. New sessions pick it up; run `slopymem register` once
