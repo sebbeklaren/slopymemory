@@ -119,8 +119,9 @@ After a session ends, slopymemory can update itself. The install asks once (`ins
 later `slopymem update --auto-update on|off`). `--no-update-check` turns it off too: it needs the daily check to
 know a release is out.
 
-- **When:** after a launcher exits, only when no other session is open. The newest release tag only
-  (`v<x.y.z>`), fast-forward only. A clone with local changes or its own commits is left alone, and so is a release
+- **When:** once no session is open. A session that starts while a newer release is known leaves one small waiting
+  process that runs the update when the last session ends. The newest release tag only (`v<x.y.z>`), fast-forward
+  only. A clone with local changes or its own commits is left alone, and so is a release
   whose CHANGELOG section starts with `Manual update:`; take that one yourself with `slopymem update`.
 - **What it never does:** add anything new to another program (no new harness registration, hook, offer line or
   PATH link; new offers wait for a manual `slopymem update`). Nothing runs on a timer or as a daemon.

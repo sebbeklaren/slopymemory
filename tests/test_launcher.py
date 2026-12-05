@@ -805,7 +805,7 @@ async def _one_session(folder: Path, tmp_home: Path) -> None:
             await s.initialize()
 
 
-async def test_a_session_end_starts_one_automatic_run_only_when_it_is_on_and_a_newer_release_is_known(tmp_home,
+async def test_a_session_starts_one_automatic_run_only_when_it_is_on_and_a_newer_release_is_known(tmp_home,
                                                                                                     tmp_path):
     import json, time
     from slopymemory import updates
@@ -855,9 +855,11 @@ async def test_a_launcher_waits_while_an_update_holds_the_lock_and_proceeds_afte
         release.set(); th.join()
 
 
-async def test_the_run_waits_off_the_event_loop_says_a_timeout_and_spawns_after_the_server_returns(tmp_home,
-                                                                                                tmp_path,
-                                                                                                monkeypatch, capsys):
+@pytest.mark.parametrize("spawned", [True, False])
+async def test_the_run_waits_off_the_event_loop_says_a_timeout_and_spawns_at_start_or_else_at_the_end(
+        tmp_home, tmp_path, monkeypatch, capsys, spawned):
+    """At start, so a harness that kills its server at session end cannot prevent it; at the end only when the start
+    did not spawn (a newer release found during the session)."""
     import contextlib, threading
     from slopymemory import launcher as L, updates
     folder = tmp_path / "fresh"; folder.mkdir()
@@ -868,7 +870,7 @@ async def test_the_run_waits_off_the_event_loop_says_a_timeout_and_spawns_after_
         order.append(("wait", timeout_s, threading.current_thread() is threading.main_thread()))
         return False
     monkeypatch.setattr(updates, "wait_for_update", wait)
-    monkeypatch.setattr(updates, "spawn_auto_run", lambda pid: order.append(("spawn", pid)) or True)
+    monkeypatch.setattr(updates, "spawn_auto_run", lambda pid: order.append(("spawn", pid)) or spawned)
 
     @contextlib.asynccontextmanager
     async def fake_stdio():
@@ -882,9 +884,45 @@ async def test_the_run_waits_off_the_event_loop_says_a_timeout_and_spawns_after_
         order.append(("serve",))
     launcher.server.run = serve
     await launcher.run()
-    assert order == [("wait", L.UPDATE_WAIT_S, False), ("resolve",), ("serve",), ("spawn", os.getpid())]
+    spawn = ("spawn", os.getpid())
+    assert order == [("wait", L.UPDATE_WAIT_S, False), spawn, ("resolve",), ("serve",), *([] if spawned else [spawn])]
     err = capsys.readouterr().err
     assert len([l for l in err.splitlines() if "update" in l and f"{L.UPDATE_WAIT_S}s" in l]) == 1, err
+
+
+
+def test_a_harness_that_signals_its_server_at_session_end_still_got_its_one_automatic_run(tmp_home, tmp_path):
+    """Claude Code ends a session with SIGINT, SIGTERM 0.1 s later, then a kill: nothing at exit is reached."""
+    import json, signal, subprocess, time
+    from slopymemory import updates
+    folder = tmp_path / "fresh"; folder.mkdir()
+    tmp_home.mkdir(parents=True, exist_ok=True)
+    marker = _fake_slopymem(tmp_home, tmp_path)
+    updates.write_install(tmp_path, [], True, None, auto_update=True)
+    updates.cache_file().write_text(json.dumps({"checked": time.time(), "latest": "999.0.0", "error": None}))
+    params = launcher_params(folder, tmp_home, SLOPYMEM_PYTHON=str(tmp_home / "venv" / "bin" / "python"))
+    p = subprocess.Popen([params.command, *params.args], env=params.env, stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        init = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {"protocolVersion": types.LATEST_PROTOCOL_VERSION, "capabilities": {},
+                           "clientInfo": {"name": "t", "version": "0"}}}
+        p.stdin.write((json.dumps(init) + "\n").encode()); p.stdin.flush()
+        assert b'"id":1' in p.stdout.readline().replace(b" ", b"")         # the handshake was answered
+        for _ in range(50):
+            if marker.exists():
+                break
+            time.sleep(0.1)
+        assert marker.exists()                                             # spawned while the session is live
+        p.send_signal(signal.SIGINT); time.sleep(0.1); p.send_signal(signal.SIGTERM)
+        p.wait(10)
+        time.sleep(0.5)
+        [line] = marker.read_text().splitlines()
+        assert line == f"update --auto-run --after-pid {p.pid}"
+    finally:
+        if p.poll() is None:
+            p.kill()
+        p.wait()
 
 
 def test_the_update_wait_stays_under_a_harness_mcp_start_timeout():

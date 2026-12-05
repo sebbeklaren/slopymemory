@@ -178,6 +178,7 @@ def auto(installed, tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "_restart", lambda s: restarted.append(s.name))
     real = updates.launchers_alive
     monkeypatch.setattr(updates, "launchers_alive", lambda exclude: [p for p in real(exclude) if p in ours])
+    monkeypatch.setattr(cli, "AUTO_POLL_S", 0.1)
     return remote, work, calls, restarted, ours
 
 
@@ -232,15 +233,57 @@ def test_auto_run_on_a_clone_with_local_changes_records_failed(auto):
     assert _head(work) == before and calls == []
 
 
-def test_auto_run_while_a_launcher_is_alive_writes_no_result_and_leaves_the_clone(auto):
+def _waiter(argv=("update", "--auto-run")):
+    import threading
+    out = {}
+    t = threading.Thread(target=lambda: out.update(rc=cli.main(list(argv))), daemon=True)
+    t.start()
+    return t, out
+
+
+def test_auto_run_waits_while_a_launcher_is_alive_and_updates_once_it_is_gone(auto):
+    import time
     remote, work, calls, restarted, ours = auto
     p = subprocess.Popen(["bash", "-c", "exec -a slopymem-mcp sleep 30"])
     try:
         ours.add(p.pid)
         before = _head(work)
+        t, out = _waiter()
+        time.sleep(1)
+        assert t.is_alive() and not updates.result_file().exists() and _head(work) == before and calls == []
+        p.kill(); p.wait()
+        t.join(8)
+        assert not t.is_alive() and out["rc"] == 0
+        assert _head(work) == _head(work, "v0.5.0^{commit}") and updates.read_result()["outcome"] == "ok"
+    finally:
+        p.kill(); p.wait()
+
+
+def test_a_second_auto_run_while_one_waits_exits_at_once_and_writes_nothing(auto):
+    import time
+    remote, work, calls, restarted, _ = auto
+    before = _head(work)
+    with updates.hold_waiter_lock() as held:
+        assert held and updates.waiter_lock_file() == updates.paths.home() / "update-waiter.lock"
+        t0 = time.monotonic()
         assert cli.main(["update", "--auto-run"]) == 0
+        assert time.monotonic() - t0 < 1
+    assert not updates.result_file().exists() and _head(work) == before and calls == []
+
+
+def test_automatic_updates_turned_off_while_waiting_means_nothing_is_done(auto):
+    remote, work, calls, restarted, ours = auto
+    p = subprocess.Popen(["bash", "-c", "exec -a slopymem-mcp sleep 30"])
+    try:
+        ours.add(p.pid)
+        before = _head(work)
+        t, out = _waiter()
+        import time; time.sleep(0.5)
+        updates.set_auto(False)
+        p.kill(); p.wait()
+        t.join(8)
+        assert not t.is_alive() and out["rc"] == 0
         assert not updates.result_file().exists() and _head(work) == before and calls == []
-        assert "launcher" in (updates.paths.logs_dir() / "update.log").read_text()
     finally:
         p.kill(); p.wait()
 

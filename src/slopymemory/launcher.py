@@ -150,6 +150,7 @@ class Launcher:
         self._connected = False                # did the current attempt ever establish a session? (words the announcement)
         self._reconnecting = asyncio.Lock()    # concurrent callers that found the same loss share one attempt
         self._noticed = False                  # the update notice rides on this session's first tool reply only
+        self._update_spawned = False           # the automatic run was started at this launcher's start
         self._takes_files: tuple[object, bool] | None = None   # (upstream session, whether its tools accept files)
         # At the listen-era protocol (the one Claude Code negotiates) a tools/list_changed reaches a client only over a
         # subscriptions/listen stream it opened, and listChanged is advertised only when that is served: without
@@ -464,6 +465,9 @@ class Launcher:
         if not await anyio.to_thread.run_sync(updates.wait_for_update, UPDATE_WAIT_S):
             print(f"slopymem-mcp: an automatic update still held the lock after {UPDATE_WAIT_S}s; starting anyway",
                   file=sys.stderr)
+        # Started now, not at exit: a harness ends a session with signals and a kill, so no exit code is sure to run.
+        # The run waits on its own until no launcher is alive; one waiter at a time.
+        self._update_spawned = await anyio.to_thread.run_sync(updates.spawn_auto_run, os.getpid())
         try:
             if self.project_error:                 # a bad --project: never fall back to the start folder
                 raise ConfigError(self.project_error)
@@ -494,9 +498,9 @@ class Launcher:
                     name = self.store.name if self.store else "?"
                     print(f"slopymem-mcp: store {name}: the upstream connection did not close within "
                           f"{srv.DEADLINE_S:.0f}s; cancelling it — see SETUP.md#servers", file=sys.stderr)
-            # The session is over: if automatic updates are on and a newer release is known, start the run detached;
-            # it waits for this pid to exit and skips if any other launcher is alive. Never raises.
-            updates.spawn_auto_run(os.getpid())
+            # A newer release the daily check found during this session (best effort: a killed launcher never gets here).
+            if not self._update_spawned:
+                updates.spawn_auto_run(os.getpid())
 
 
 def main(argv: list[str] | None = None) -> None:

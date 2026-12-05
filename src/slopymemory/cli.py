@@ -392,6 +392,7 @@ class _AutoStop(Exception):
 
 
 # Never a prompt: nobody is at a terminal to answer one; a remote that wants a password simply fails.
+AUTO_POLL_S = 2                     # how often a waiting automatic run looks for a live launcher
 _GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes"}
 
 
@@ -409,48 +410,44 @@ def _git_reason(out: subprocess.CompletedProcess) -> str:
 
 
 def cmd_auto_run(a) -> int:
-    """The unattended update a launcher's exit starts. It always exits 0 and never raises: whatever happens is in
-    update-result.json (told once, next session) and update.log — except "nothing to do" and a skip (a session
-    alive, another run), which leave the last result alone for the next session's exit to retry."""
+    """The unattended update a launcher starts when it starts (a harness may kill it at its session's end before any
+    exit code runs). One waiter at a time: it waits, without bound, until no launcher is alive, then checks again
+    that the update is still on and still newer. It always exits 0 and never raises: whatever happens is in
+    update-result.json (told once, next session) and update.log — except "nothing to do" and a skip (another run),
+    which leave the last result alone. `--after-pid` is accepted and no longer needed: the wait covers it."""
     import datetime as dt
     import time
     import traceback
     try:
-        if not updates.auto_update() or not (latest := updates.newer()):
+        if not updates.auto_update() or not updates.newer():
             return 0
-        old = updates.installed()
-        paths.logs_dir().mkdir(parents=True, exist_ok=True)
-        with open(paths.logs_dir() / "update.log", "a") as log:
-            log.write(f"=== {dt.datetime.now(dt.timezone.utc).isoformat()} slopymem update --auto-run {old} -> {latest}\n")
-            log.flush()
-            result = {"from": old, "to": latest, "outcome": "ok", "reason": None, "offers_waiting": []}
-            try:
-                if a.after_pid:
-                    deadline = time.monotonic() + 10
-                    while time.monotonic() < deadline:
-                        try:
-                            os.kill(a.after_pid, 0)
-                        except ProcessLookupError:
-                            break
-                        except OSError:
-                            pass
-                        time.sleep(0.1)
-                if alive := updates.launchers_alive({os.getpid()}):
-                    log.write(f"skipped: a launcher is still running (pid {', '.join(map(str, alive))})\n")
-                    return 0
-                with updates.hold_update_lock() as held:
-                    if not held:
-                        log.write("skipped: another update holds the update lock\n")
-                        return 0
-                    _auto_update_clone(latest, old, log)
-            except _AutoStop as e:
-                result.update(outcome=e.outcome, reason=e.reason)
-            except Exception as e:
-                traceback.print_exc(file=log)
-                result.update(outcome="failed", reason=(str(e).strip().splitlines() or [type(e).__name__])[0])
-            log.write(f"{result['outcome']}" + (f": {result['reason']}" if result["reason"] else "") + "\n")
-            result["at"] = dt.datetime.now(dt.timezone.utc).isoformat()
-            updates.write_result(result)
+        with updates.hold_waiter_lock() as waiting:
+            if not waiting:
+                return 0
+            while updates.launchers_alive({os.getpid()}):
+                time.sleep(AUTO_POLL_S)
+            if not updates.auto_update() or not (latest := updates.newer()):     # changed while it waited
+                return 0
+            old = updates.installed()
+            paths.logs_dir().mkdir(parents=True, exist_ok=True)
+            with open(paths.logs_dir() / "update.log", "a") as log:
+                log.write(f"=== {dt.datetime.now(dt.timezone.utc).isoformat()} slopymem update --auto-run {old} -> {latest}\n")
+                log.flush()
+                result = {"from": old, "to": latest, "outcome": "ok", "reason": None, "offers_waiting": []}
+                try:
+                    with updates.hold_update_lock() as held:
+                        if not held:
+                            log.write("skipped: another update holds the update lock\n")
+                            return 0
+                        _auto_update_clone(latest, old, log)
+                except _AutoStop as e:
+                    result.update(outcome=e.outcome, reason=e.reason)
+                except Exception as e:
+                    traceback.print_exc(file=log)
+                    result.update(outcome="failed", reason=(str(e).strip().splitlines() or [type(e).__name__])[0])
+                log.write(f"{result['outcome']}" + (f": {result['reason']}" if result["reason"] else "") + "\n")
+                result["at"] = dt.datetime.now(dt.timezone.utc).isoformat()
+                updates.write_result(result)
     except Exception:                         # the log or the result itself would not write: nothing left to tell
         pass
     return 0
@@ -928,7 +925,7 @@ def build() -> argparse.ArgumentParser:
     s.add_argument("--yes", action="store_true"); s.add_argument("--check", choices=["on", "off"])
     s.add_argument("--auto-update", choices=["on", "off"], help="update by itself after a session ends")
     s.add_argument("--notes", action="store_true", help="what changed in the last update")
-    s.add_argument("--auto-run", action="store_true", help=argparse.SUPPRESS)   # a launcher's exit starts it
+    s.add_argument("--auto-run", action="store_true", help=argparse.SUPPRESS)   # a launcher starts it
     s.add_argument("--after-pid", type=int, help=argparse.SUPPRESS)
     s.set_defaults(fn=cmd_update)
     s = sub.add_parser("record-install")                                   # the installer's own step; not for users

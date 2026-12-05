@@ -151,15 +151,28 @@ def lock_file() -> Path:
     return paths.home() / "update.lock"
 
 
-@contextlib.contextmanager
+def waiter_lock_file() -> Path:
+    return paths.home() / "update-waiter.lock"
+
+
 def hold_update_lock():
     """Yield True while this process holds the update lock, False when another does (or the home is missing: the
     lock never creates the home)."""
+    return _hold(lock_file())
+
+
+def hold_waiter_lock():
+    """The waiting automatic run's lock: one waiter is enough, it waits for every launcher."""
+    return _hold(waiter_lock_file())
+
+
+@contextlib.contextmanager
+def _hold(path: Path):
     if not paths.home().is_dir():
         yield False
         return
     try:
-        fd = os.open(lock_file(), os.O_RDWR | os.O_CREAT, 0o600)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     except OSError:
         yield False
         return
@@ -323,9 +336,10 @@ def notice() -> str | None:
 
 
 def spawn_auto_run(pid: int, popen=subprocess.Popen) -> bool:
-    """At a launcher's exit: start `slopymem update --auto-run` detached (its own session, output appended to
-    logs/update.log), only when automatic updates are on and a newer release is known. True when started; never
-    raises — a launcher's exit must not fail on an optional step."""
+    """At a launcher's start (and its exit, if a newer release appeared meanwhile): start `slopymem update --auto-run`
+    detached (its own session, output appended to logs/update.log), only when automatic updates are on and a newer
+    release is known. The run waits until no launcher is alive. True when started; never raises — a launcher must
+    not fail on an optional step."""
     try:
         if not auto_update() or not newer():
             return False
