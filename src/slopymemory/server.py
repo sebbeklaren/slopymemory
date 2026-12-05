@@ -9,7 +9,7 @@ import signal
 import subprocess
 import time
 from pathlib import Path
-from . import paths
+from . import backups, paths
 from .embedded_pg import EmbeddedPostgres
 from .provision import InitRefused
 from .store import Store
@@ -96,10 +96,18 @@ def ensure_up(store: Store, deadline_s: float = DEADLINE_S) -> None:
                         EmbeddedPostgres(paths.embedded_pg_dir()).ensure_running()
                     except InitRefused as e:              # names the tool's reason and #postgres; the store is added here
                         raise ServerNotUp(f"store {store.name}: {e}") from e
+                try:
+                    if backups.needed(store):             # first start on new code: the data is copied before it can change
+                        backups.dump(store)
+                except backups.BackupFailed as e:
+                    raise ServerNotUp(f"store {store.name}: not started on the new code — the backup failed: {e} "
+                                      f"— see SETUP.md#update") from e
                 p = spawn_detached(store)
             t0 = time.monotonic()
             while time.monotonic() - t0 < deadline_s:
                 if probe(store.port):
+                    if p is not None:
+                        backups.mark(store)
                     return
                 if p is not None and p.poll() is not None:
                     raise _died(store, p.returncode)

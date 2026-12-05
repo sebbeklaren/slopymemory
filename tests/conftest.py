@@ -64,3 +64,16 @@ def broken_pg_tools(tmp_path, monkeypatch):
         f.write_text("#!/bin/sh\necho 'FATAL: boom' >&2\nexit 1\n"); f.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
     return bin_dir
+
+
+@pytest.fixture
+def fake_pg_dump(tmp_path, monkeypatch):
+    """A `pg_dump` first on PATH that writes a stub file to its -f argument: tests that start a store without a
+    real database (and the launcher subprocesses they spawn, which inherit PATH) still pass the backup step."""
+    bin_dir = tmp_path / "fake_pg_bin"
+    bin_dir.mkdir()
+    exe = bin_dir / "pg_dump"
+    exe.write_text('#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = "-f" ] && out="$2"; shift; done\necho stub > "$out"\n')
+    exe.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    return exe

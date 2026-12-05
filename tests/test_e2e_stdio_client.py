@@ -161,3 +161,8 @@ def test_default_launcher_is_the_one_beside_the_interpreter(monkeypatch, tmp_pat
     monkeypatch.setenv("PATH", str(tmp_path / "nowhere"))
     with pytest.raises(SystemExit, match="no slopymem-mcp"):
         e2e.default_launcher()
+
+
+@pytest.fixture(autouse=True)
+def _backup_step_passes(fake_pg_dump):
+    """The canned store has no real database; the backup before a first start is not this file's subject."""

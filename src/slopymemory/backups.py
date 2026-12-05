@@ -1,0 +1,78 @@
+"""A backup of a store's database before its server first runs newer code: a schema change in an update must
+never be the only copy of the data. `<state>/code-version` records the version that last started the store; when
+it is absent or older than the installed one, `pg_dump` writes `<home>/backups/<store>/<old-version>.dump` first."""
+from __future__ import annotations
+
+import shutil
+import subprocess
+from pathlib import Path
+
+from . import paths, updates
+from .store import Store
+
+KEEP = 2
+
+
+class BackupFailed(RuntimeError):
+    """No dump was made; the message is the reason, one line."""
+
+
+def _file(store: Store) -> Path:
+    return store.path() / "code-version"
+
+
+def recorded(store: Store) -> str | None:
+    try:
+        return _file(store).read_text().strip()
+    except OSError:
+        return None
+
+
+def needed(store: Store) -> bool:
+    """True when the store has not started on this version yet: no record, an unreadable one, or an older one."""
+    old = recorded(store)
+    if old is None:
+        return True
+    old_v, new_v = updates.parse(old), updates.parse(updates.installed())
+    return old_v is None or new_v is None or old_v < new_v
+
+
+def mark(store: Store) -> None:
+    paths.write_atomic(_file(store), updates.installed() + "\n")
+
+
+def _binary(store: Store) -> str:
+    if store.postgres == "embedded":
+        from . import embedded_pg           # here: embedded_pg imports provision, which imports store
+        if embedded_pg.BIN is None:
+            raise BackupFailed("the embedded Postgres binaries are not installed")
+        return str(Path(embedded_pg.BIN) / "pg_dump")
+    found = shutil.which("pg_dump")
+    if found is None:
+        raise BackupFailed("pg_dump not found on PATH")
+    return found
+
+
+def dump(store: Store, run=subprocess.run) -> Path:
+    """Dump the store's database; keep the newest KEEP dumps. Raises BackupFailed, leaving no partial file."""
+    exe = _binary(store)
+    folder = paths.home() / "backups" / store.name
+    final = folder / f"{recorded(store) or 'unknown'}.dump"
+    tmp = final.with_name(final.name + ".part")
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        r = run([exe, "-Fc", "-f", str(tmp), "-d", store.server_env()["DATABASE_URL"]],
+                capture_output=True, text=True, timeout=600)
+        if r.returncode != 0:
+            lines = (r.stderr or "").strip().splitlines()
+            raise BackupFailed(lines[0] if lines else f"pg_dump exited with code {r.returncode}")
+        tmp.replace(final)
+    except subprocess.TimeoutExpired:
+        raise BackupFailed("pg_dump did not finish within 600 s") from None
+    except OSError as e:
+        raise BackupFailed(f"pg_dump could not run: {e}") from e
+    finally:
+        tmp.unlink(missing_ok=True)
+    for old in sorted(folder.glob("*.dump"), key=lambda f: f.stat().st_mtime, reverse=True)[KEEP:]:
+        old.unlink(missing_ok=True)
+    return final

@@ -785,3 +785,8 @@ async def test_project_named_through_a_symlink_serves_the_same_store(tmp_home, t
         assert "memory_ping" in await _tool_names(project_params(str(tmp_path / "alias"), sandbox, tmp_home))
     finally:
         server.stop(Store.load("repo"))
+
+
+@pytest.fixture(autouse=True)
+def _backup_step_passes(fake_pg_dump):
+    """These tests start stores that have no real database; the backup before a first start is not their subject."""

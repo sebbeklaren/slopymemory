@@ -160,16 +160,17 @@ def test_ensure_up_starts_the_embedded_postgres_before_an_embedded_stores_server
         def __init__(self, pgdata): events.append(("new", pgdata))
         def ensure_running(self): events.append(("ensure", None))
     monkeypatch.setattr(server, "EmbeddedPostgres", FakeEpg)
+    monkeypatch.setattr(server.backups, "dump", lambda st: events.append(("dump", None)))
     monkeypatch.setattr(server, "server_command", lambda st: [sys.executable, str(_http_fake(tmp_home))])
     real_spawn = server.spawn_detached
     monkeypatch.setattr(server, "spawn_detached", lambda st: (events.append(("spawn", None)), real_spawn(st))[1])
     st = Store(name="e", dialect="coding", port=free_port, database="e_memory", postgres="embedded"); st.save()
     try:
         server.ensure_up(st, deadline_s=15)
-        assert events == [("new", paths.embedded_pg_dir()), ("ensure", None), ("spawn", None)]
+        assert events == [("new", paths.embedded_pg_dir()), ("ensure", None), ("dump", None), ("spawn", None)]
         assert paths.embedded_pg_dir() == tmp_home / "pg"
         server.ensure_up(st)                        # already up: no second look at Postgres
-        assert len(events) == 3
+        assert len(events) == 4
     finally:
         server.stop(st)
 
@@ -201,3 +202,8 @@ def test_ensure_up_leaves_the_embedded_postgres_alone_for_a_system_store(tmp_hom
         assert server.probe(free_port)
     finally:
         server.stop(st)
+
+
+@pytest.fixture(autouse=True)
+def _backup_step_passes(fake_pg_dump):
+    """These tests start stores that have no real database; the backup before a first start is not their subject."""

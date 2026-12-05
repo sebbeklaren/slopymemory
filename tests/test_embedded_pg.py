@@ -207,3 +207,26 @@ def test_a_database_whose_name_starts_with_a_digit_is_created_and_dropped(tmp_ho
         leaked = _postmasters_for(tmp_home / "pg")
     assert leaked == [] and stopped is True
 
+
+
+@pytest.mark.pg
+def test_a_real_dump_of_an_embedded_database_is_a_file_pg_restore_lists(tmp_home):
+    from slopymemory import backups
+    epg = embedded_pg.EmbeddedPostgres(tmp_home / "pg")
+    st = Store(name="bk", dialect="coding", port=8799, database="bk_memory", postgres="embedded")
+    st.save()
+    try:
+        epg.ensure_running()
+        epg.create_database("bk_memory")
+        import psycopg
+        with psycopg.connect(embedded_pg.uri(tmp_home / "pg", "bk_memory"), autocommit=True) as c:
+            c.execute("create table notes (id int, body text)")
+            c.execute("insert into notes values (1, 'kept')")
+        out = backups.dump(st)
+        assert out == tmp_home / "backups" / "bk" / "unknown.dump" and out.stat().st_size > 0
+        listing = subprocess.run([str(Path(embedded_pg.BIN) / "pg_restore"), "-l", str(out)],
+                                 capture_output=True, text=True, check=True).stdout
+        assert "notes" in listing
+    finally:
+        epg.stop()
+    assert _postmasters_for(tmp_home / "pg") == []
