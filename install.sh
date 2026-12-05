@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # slopymemory installer — Linux, no root. Six announced, idempotent steps; a second run repairs whatever is
-# missing and changes nothing that is already right. Nothing here edits your shell's rc files.
+# missing and changes nothing that is already right. Nothing here edits your shell's rc files; the one PATH
+# change it offers is a link to slopymem in ~/.local/bin ($XDG_BIN_HOME), asked first.
 #
 #   ./install.sh [--yes] [--postgres system|embedded] [--no-harness] [--no-update-check]
 #
@@ -26,7 +27,7 @@ while [ $# -gt 0 ]; do
     --no-update-check) CHECK=no;;
     --plan) PLAN=1;;
     --json) JSON=1;;
-    -h|--help) sed -n '2,14p' "$0"; exit 0;;
+    -h|--help) sed -n '2,15p' "$0"; exit 0;;
     *) echo "unknown flag $1 (try --help)"; exit 2;;
   esac
   shift
@@ -111,13 +112,15 @@ say "3/6 Postgres"
 say "4/6 the embedder model (once, about 0.5 GB, into the shared Hugging Face cache)"
 "$VENV/bin/slopymem" install-model $YESFLAG
 
-say "5/6 harnesses"
+say "5/6 harnesses and the command"
 if [ "$HARNESS" = 1 ]; then
   # --no-summary: step 6 prints the one first-run summary this run gets, after the doctor.
   "$VENV/bin/slopymem" register --detected --no-summary $YESFLAG
 else
   echo "skipped (--no-harness); register later: slopymem register <harness>"
 fi
+# slopymem on PATH: a link in ~/.local/bin ($XDG_BIN_HOME), asked first; never a shell rc edit, never a failure
+"$VENV/bin/slopymem" link-command $YESFLAG
 
 say "6/6 doctor"
 # The doctor is the report, not a gate: it runs to the end and every FAIL line names its section in SETUP.md. Its
@@ -129,7 +132,11 @@ grep -q '^doctor:' "$REPORT" || { echo "the doctor did not run to its verdict li
 "$VENV/bin/slopymem" summary || true
 FAILS="$(awk '$1 == "FAIL" {print $2}' "$REPORT")"
 N="$(printf '%s\n' "$FAILS" | grep -c . || true)"
-printf 'The command is %s/bin/slopymem (a symlink into ~/.local/bin is yours to make).\n' "$VENV"
+if [ "$(command -v slopymem 2>/dev/null || true)" = "${XDG_BIN_HOME:-$HOME/.local/bin}/slopymem" ]; then
+  printf 'The command is slopymem.\n'
+else
+  printf 'The command is %s/bin/slopymem (slopymem link-command puts it on your PATH).\n' "$VENV"
+fi
 if [ "$N" = 0 ]; then
   printf '\nDone. Open any project and ask your agent to set up memory.\n'
 elif [ "$HARNESS" = 0 ] && [ "$FAILS" = harnesses ]; then

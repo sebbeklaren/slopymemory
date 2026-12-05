@@ -436,6 +436,33 @@ def cmd_register(a) -> int:
     return register(a.harness, a.yes, print_summary=not a.no_summary)
 
 
+def cmd_link_command(a) -> int:
+    """Put `slopymem` on PATH as a link in the user's bin folder (asks first). Never a failure: a no, a foreign
+    `slopymem` or a blocked folder is said and the install goes on — the full path always works."""
+    from . import command_link as cl
+    b, target = cl.bin_dir(), paths.venv_python().parent / "slopymem"
+    state = cl.state(b, target)
+    if state == "present":
+        print(f"slopymem is already linked in {b}")
+    elif state in ("foreign", "blocked"):
+        try:
+            cl.ensure(b, target)
+        except OSError as e:
+            print(f"slopymem not linked: {e}; the command is {target}")
+        return 0
+    elif not confirm(f"put slopymem on your PATH: link {b / cl.NAME} -> {target}?", a.yes):
+        print(f"not linked; the command is {target}"); return 0
+    else:
+        try:
+            cl.ensure(b, target)
+        except OSError as e:
+            print(f"slopymem not linked: {e}; the command is {target}"); return 0
+        print(f"slopymem linked in {b}")
+    if not cl.on_path(b, os.environ.get("PATH", "")):
+        print(f'{b} is not on your PATH; add it in your shell\'s rc file: export PATH="{b}:$PATH"')
+    return 0
+
+
 def cmd_summary(a) -> int:
     print("\n".join(harnesses.summary()))
     return 0
@@ -543,6 +570,9 @@ def cmd_uninstall(a) -> int:
     to_unregister = [h for h in harnesses.detected() if h.registered(lp)]
     offer_files = [(h, h.instructions_file()) for h in harnesses.KNOWN if h.instructions_file is not None
                    and harnesses.offer_line_state(h.instructions_file(), h.offer_line) != "absent"]
+    from . import command_link as cl
+    link_bin, link_target = cl.bin_dir(), venv / "bin" / "slopymem"
+    has_link = cl.state(link_bin, link_target) == "present"
     from .harnesses import claude_hook
     hook_files = [(h, h.session_hook()) for h in harnesses.KNOWN if h.session_hook is not None
                   and claude_hook.state(h.session_hook(), "") in ("present", "stale")]
@@ -563,7 +593,7 @@ def cmd_uninstall(a) -> int:
     codex_kept = (not hm_unreadable and hm_status.get("codex", "").startswith("unknown (")
                   and hm.has_record("codex"))
     names = ", ".join(st.name for st in stores) or "none"
-    if not home.exists() and not to_unregister and not offer_files and not hook_files and not to_restore and not hm_unreadable and not codex_kept:
+    if not home.exists() and not to_unregister and not offer_files and not hook_files and not has_link and not to_restore and not hm_unreadable and not codex_kept:
         print(f"nothing to uninstall: {home} does not exist and no harness has the launcher registered"); return 0
     print("uninstall will remove:")
     if hm_unreadable:
@@ -580,6 +610,8 @@ def cmd_uninstall(a) -> int:
     print("  the offer line in: " + (", ".join(str(f) for _, f in offer_files) or "none present"))
     for _, f in hook_files:
         print(f"  the session-start hook in {f}")
+    if has_link:
+        print(f"  the command link {link_bin / cl.NAME}")
     print(f"  {logs} and {reg}")
     if a.data:
         print(f"  --data: the databases of {len(stores)} store(s) ({names}), then {stores_dir} and {pgdir}")
@@ -646,6 +678,12 @@ def cmd_uninstall(a) -> int:
                 print(f"session-start hook removed from {f}")
         except OSError as e:
             rc = fail(f"{h.name}: the session-start hook could not be removed from {f}: {e} — see SETUP.md#harnesses")
+    if has_link:
+        try:
+            if cl.remove(link_bin, link_target):
+                print(f"removed the command link {link_bin / cl.NAME}")
+        except OSError as e:
+            rc = fail(f"the command link {link_bin / cl.NAME} could not be removed: {e}")
     rc |= _rmtree(logs)
     if reg.exists():
         try:
@@ -713,6 +751,8 @@ def build() -> argparse.ArgumentParser:
     s.add_argument("--yes", action="store_true")
     s.add_argument("--no-summary", action="store_true", help="suppress the first-run summary this prints when something changed")
     s.set_defaults(fn=cmd_register)
+    s = sub.add_parser("link-command", help="put slopymem on your PATH: a link in ~/.local/bin (asks first)")
+    s.add_argument("--yes", action="store_true"); s.set_defaults(fn=cmd_link_command)
     s = sub.add_parser("summary", help="what slopymemory changed on this machine (read-only)"); s.set_defaults(fn=cmd_summary)
     s = sub.add_parser("harness-memory", help="switch a harness's own file memory off or back on (asked; reversible)")
     s.add_argument("action", choices=["off", "on", "status"])

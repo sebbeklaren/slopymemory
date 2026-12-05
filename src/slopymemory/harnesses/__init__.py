@@ -426,6 +426,9 @@ def summary() -> list[str]:
             lines.append("  To turn your harness's own file memory off (its index is re-sent on every request): "
                           "slopymem harness-memory off")
 
+    from .. import command_link as cl
+    if cl.state(cl.bin_dir(), paths.venv_python().parent / "slopymem") == "present":
+        lines.append(f"  The command: slopymem (linked in {cl.bin_dir()})")
     lines.append("  To undo everything: slopymem uninstall  (your harness memory comes back exactly as it was)")
     lines.append("  A project gets memory the first time you accept the agent's offer, or with: slopymem init")
     try:

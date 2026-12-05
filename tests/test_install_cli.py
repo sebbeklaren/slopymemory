@@ -1,6 +1,6 @@
 """The installer's verbs (`install-postgres`, `install-model`, `register --detected`) and `uninstall`, against a
 temp home, a fake Postgres and fake harnesses. Nothing here touches the real home, a real harness or the network."""
-import io, sys
+import io, os, sys
 from pathlib import Path
 import pytest
 from slopymemory import cli, harnesses, install_steps, provision, server as srv
@@ -589,3 +589,50 @@ def test_a_broken_settings_file_does_not_fail_register_and_is_left_alone(tmp_hom
     code, out = run(["register", "--detected", "--yes"])
     assert code == 0 and "does not parse" in out and "session-start hook not added" in out
     assert settings.read_text() == "{ broken" and ran == [["h-add", harnesses.launcher_path()]]
+
+
+# --- slopymem on PATH: link-command --------------------------------------------------------------------------------
+
+def _bin(tmp_path, monkeypatch, on_path=True):
+    b = tmp_path / "ubin"
+    monkeypatch.setenv("XDG_BIN_HOME", str(b))
+    monkeypatch.setenv("PATH", (str(b) + os.pathsep if on_path else "") + "/usr/bin:/bin")
+    return b
+
+
+def test_link_command_asks_links_and_is_idempotent(tmp_home, tmp_path, monkeypatch):
+    b = _bin(tmp_path, monkeypatch)
+    target = tmp_home / "venv" / "bin" / "slopymem"
+    code, out = run(["link-command"], stdin="y\n")
+    assert code == 0 and f"put slopymem on your PATH: link {b / 'slopymem'} -> {target}?" in out
+    assert f"slopymem linked in {b}" in out and "not on your PATH" not in out
+    assert os.readlink(b / "slopymem") == str(target)
+    code, out = run(["link-command", "--yes"])
+    assert code == 0 and "already" in out
+    assert any(l.strip() == f"The command: slopymem (linked in {b})" for l in harnesses.summary())
+
+
+def test_link_command_says_how_when_the_folder_is_not_on_path(tmp_home, tmp_path, monkeypatch):
+    b = _bin(tmp_path, monkeypatch, on_path=False)
+    code, out = run(["link-command", "--yes"])
+    assert code == 0 and f"{b} is not on your PATH" in out and f'export PATH="{b}:$PATH"' in out
+
+
+def test_link_command_declined_or_foreign_is_not_a_failure(tmp_home, tmp_path, monkeypatch):
+    b = _bin(tmp_path, monkeypatch)
+    code, out = run(["link-command"], stdin="n\n")
+    assert code == 0 and "not linked; the command is" in out and not (b / "slopymem").exists()
+    b.mkdir(); (b / "slopymem").write_text("theirs")
+    code, out = run(["link-command", "--yes"])
+    assert code == 0 and "not slopymemory's" in out and (b / "slopymem").read_text() == "theirs"
+
+
+def test_uninstall_lists_and_removes_the_command_link_but_never_a_foreign_one(tmp_home, tmp_path, monkeypatch, fake_pg):
+    monkeypatch.setenv("HOME", str(tmp_path)); monkeypatch.setattr(harnesses, "KNOWN", [])   # never the real harnesses
+    _installed_home(tmp_home, tmp_path, monkeypatch, fake_pg)
+    b = _bin(tmp_path, monkeypatch)
+    run(["link-command", "--yes"])
+    code, out = run(["uninstall"], stdin="y\ny\n")
+    head = out[:out.index("remove these?")]
+    assert code == 0 and f"the command link {b / 'slopymem'}" in head
+    assert f"removed the command link {b / 'slopymem'}" in out and not (b / "slopymem").is_symlink()

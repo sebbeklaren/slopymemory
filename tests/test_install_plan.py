@@ -238,3 +238,13 @@ def test_a_present_session_hook_changes_nothing_and_a_harness_without_hooks_has_
     assert p["harnesses"][0]["changes"] == []
     p = _plan(tmp_path, [_harness(tmp_path, registered=True, line_present=True)])
     assert p["harnesses"][0]["session_hook_file"] is None
+
+
+def test_the_plan_names_the_command_link_and_its_folder(tmp_path, quiet, monkeypatch):
+    b = tmp_path / "ubin"
+    monkeypatch.setenv("XDG_BIN_HOME", str(b))
+    monkeypatch.setenv("PATH", "/usr/bin")
+    p = _plan(tmp_path, [])
+    assert p["command_link"] == {"path": str(b / "slopymem"), "target": str(tmp_path / "home" / "venv" / "bin" / "slopymem"),
+                                 "state": "absent", "on_path": False}
+    assert str(b) in p["writes"]

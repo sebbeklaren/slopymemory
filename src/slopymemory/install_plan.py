@@ -138,6 +138,11 @@ def plan(venv: Path, home: Path, *, harness: bool = True, postgres: str | None =
         writes += [str(_uv_python_dir()), str(_bin_dir())]
     downloads.append(_packages(lock, cache))
     writes.append(str(cache or _uv_cache()))
+    from . import command_link as cl
+    link_target = venv / "bin" / "slopymem"
+    link_state = cl.state(cl.bin_dir(), link_target)
+    if link_state in ("absent", "stale"):
+        writes.append(str(cl.bin_dir()))
     weights = st.weights_complete(settings.embed_model, settings.embed_revision)
     if weights is None:
         downloads.append({"what": "model", "bytes": None,
@@ -165,6 +170,8 @@ def plan(venv: Path, home: Path, *, harness: bool = True, postgres: str | None =
                            "instructions_file": str(h.instructions_file()) if h.instructions_file else None,
                            "session_hook_file": str(h.session_hook()) if h.session_hook else None,
                            "changes": _harness_changes(h, launcher)} for h in found],
+            "command_link": {"path": str(cl.bin_dir() / cl.NAME), "target": str(link_target), "state": link_state,
+                             "on_path": cl.on_path(cl.bin_dir(), os.environ.get("PATH", ""))},
             "downloads": downloads, "free_bytes_needed": st.MIN_FREE_BYTES, "free_bytes": free,
             "blockers": blockers}
 

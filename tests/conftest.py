@@ -2,6 +2,20 @@ import os, socket, http.server, threading
 import pytest
 
 
+REAL_HOME = os.path.expanduser("~")          # read at import, before any test points HOME somewhere else
+from live_files import snapshot                 # tests/live_files.py: shared with test_live_guard.py
+
+
+@pytest.fixture(autouse=True)
+def _real_harness_files_untouched():
+    """Live data is not a test bench: a test that reaches the user's own harness files (an uninstall that ran
+    against the real harnesses once removed the slopymemory line from the real CLAUDE.md) fails by name."""
+    before = snapshot(REAL_HOME)
+    yield
+    changed = [rel for rel, v in snapshot(REAL_HOME).items() if v != before[rel]]
+    assert not changed, f"this test changed the real {', '.join('~/' + c for c in changed)} — isolate HOME/KNOWN"
+
+
 @pytest.fixture(autouse=True)
 def _no_real_codex(monkeypatch):
     """No test may shell out to a real `codex` binary, even one installed on the machine running
