@@ -22,11 +22,12 @@ def _clone_with_tags(tmp_path, *tags):
     return remote, work
 
 
-def _publish(tmp_path, remote, version):
+def _publish(tmp_path, remote, version, first_line=None):
     other = tmp_path / f"o{version}"
     _git("clone", "-q", str(remote), str(other))
     cl = other / "CHANGELOG.md"
-    cl.write_text(cl.read_text().replace("# Changelog\n\n", f"# Changelog\n\n## {version}\n\n- a newer one\n\n"))
+    body = f"{first_line}\n\n- a newer one" if first_line else "- a newer one"
+    cl.write_text(cl.read_text().replace("# Changelog\n\n", f"# Changelog\n\n## {version}\n\n{body}\n\n"))
     (other / "pyproject.toml").write_text(f'[project]\nname = "slopymemory"\nversion = "{version}"\n')
     _git("-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-qam", version, cwd=other)
     _git("tag", f"v{version}", cwd=other)
@@ -40,7 +41,7 @@ def installed(tmp_home, tmp_path, monkeypatch):
     updates.write_install(work, ["--no-harness"], True, str(remote))
     monkeypatch.setattr(updates, "installed", lambda: "0.4.0")
     calls = []
-    monkeypatch.setattr(cli, "run_installer", lambda source, flags: calls.append((source, flags)) or 0)
+    monkeypatch.setattr(cli, "run_installer", lambda source, flags, log=None: calls.append((source, flags)) or 0)
     monkeypatch.setattr(cli, "running_stores", lambda: [])
     return remote, work, calls
 
@@ -154,3 +155,206 @@ def test_update_names_an_unreadable_record_as_unreadable(tmp_home, capsys):
     updates.install_file().write_text("not = [toml")
     assert cli.main(["update"]) == 1
     assert "unreadable" in capsys.readouterr().err
+
+
+# --- the automatic run (`update --auto-run`): exit 0 always, one result per outcome, a skip writes none ---
+
+def _head(work, ref="HEAD"):
+    return subprocess.run(["git", "-C", str(work), "rev-parse", ref], capture_output=True, text=True, check=True).stdout.strip()
+
+
+@pytest.fixture
+def auto(installed, tmp_path, monkeypatch):
+    """An install with automatic updates on, 0.5.0 published and already seen by the daily check; running stores
+    and restarts faked; the launcher scan sees only launchers a test started (this machine may run real ones)."""
+    remote, work, calls = installed
+    updates.set_auto(True)
+    _publish(tmp_path, remote, "0.5.0")
+    updates._write_cache({"checked": __import__("time").time(), "latest": "0.5.0", "installed": "0.4.0", "error": None})
+    from slopymemory.store import Store
+    st = Store(name="a", dialect="coding", port=8780, database="a_db", postgres="system")
+    monkeypatch.setattr(cli, "running_stores", lambda: [st])
+    restarted, ours = [], set()
+    monkeypatch.setattr(cli, "_restart", lambda s: restarted.append(s.name))
+    real = updates.launchers_alive
+    monkeypatch.setattr(updates, "launchers_alive", lambda exclude: [p for p in real(exclude) if p in ours])
+    return remote, work, calls, restarted, ours
+
+
+def test_auto_run_moves_the_clone_to_the_newest_tag_not_past_it_and_restarts_running_stores(auto, tmp_path):
+    remote, work, calls, restarted, _ = auto
+    other = tmp_path / "o0.5.0"                                       # a commit on the branch after the tag
+    (other / "later.txt").write_text("not released\n")
+    _git("add", "later.txt", cwd=other)
+    _git("-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-qm", "later", cwd=other)
+    _git("push", "-q", "origin", "HEAD", cwd=other)
+    assert cli.main(["update", "--auto-run"]) == 0
+    assert _head(work) == _head(work, "v0.5.0^{commit}") and not (work / "later.txt").exists()
+    assert calls == [(work, ["--no-harness", "--auto-run"])] and restarted == ["a"]
+    r = updates.read_result()
+    assert (r["from"], r["to"], r["outcome"], r["reason"], r["offers_waiting"]) == ("0.4.0", "0.5.0", "ok", None, [])
+    assert r["at"].endswith("+00:00")
+    assert "--auto-run" in (updates.paths.logs_dir() / "update.log").read_text()
+
+
+def test_auto_run_with_a_manual_update_release_between_leaves_the_clone_and_records_blocked(installed, tmp_path, monkeypatch):
+    remote, work, calls = installed
+    updates.set_auto(True)
+    _publish(tmp_path, remote, "0.5.0", first_line="Manual update: the store schema moves")
+    updates._write_cache({"checked": __import__("time").time(), "latest": "0.5.0", "installed": "0.4.0", "error": None})
+    monkeypatch.setattr(updates, "launchers_alive", lambda exclude: [])
+    before = _head(work)
+    assert cli.main(["update", "--auto-run"]) == 0
+    r = updates.read_result()
+    assert r["outcome"] == "blocked" and "Manual update: the store schema moves" in r["reason"] and r["to"] == "0.5.0"
+    assert _head(work) == before and calls == []
+
+
+def test_auto_run_on_a_clone_with_its_own_commits_records_failed(auto):
+    remote, work, calls, restarted, _ = auto
+    (work / "mine.txt").write_text("mine\n")
+    _git("add", "mine.txt", cwd=work)
+    _git("-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-qm", "mine", cwd=work)
+    before = _head(work)
+    assert cli.main(["update", "--auto-run"]) == 0
+    r = updates.read_result()
+    assert (r["outcome"], r["reason"]) == ("failed", "the clone has its own commits")
+    assert _head(work) == before and calls == [] and restarted == []
+
+
+def test_auto_run_on_a_clone_with_local_changes_records_failed(auto):
+    remote, work, calls, restarted, _ = auto
+    (work / "CHANGELOG.md").write_text("edited locally\n")
+    before = _head(work)
+    assert cli.main(["update", "--auto-run"]) == 0
+    r = updates.read_result()
+    assert r["outcome"] == "failed" and "local changes" in r["reason"]
+    assert _head(work) == before and calls == []
+
+
+def test_auto_run_while_a_launcher_is_alive_writes_no_result_and_leaves_the_clone(auto):
+    remote, work, calls, restarted, ours = auto
+    p = subprocess.Popen(["bash", "-c", "exec -a slopymem-mcp sleep 30"])
+    try:
+        ours.add(p.pid)
+        before = _head(work)
+        assert cli.main(["update", "--auto-run"]) == 0
+        assert not updates.result_file().exists() and _head(work) == before and calls == []
+        assert "launcher" in (updates.paths.logs_dir() / "update.log").read_text()
+    finally:
+        p.kill(); p.wait()
+
+
+def test_auto_run_while_the_update_lock_is_held_writes_no_result_and_leaves_the_clone(auto):
+    remote, work, calls, restarted, _ = auto
+    before = _head(work)
+    with updates.hold_update_lock() as held:
+        assert held
+        assert cli.main(["update", "--auto-run"]) == 0
+    assert not updates.result_file().exists() and _head(work) == before and calls == []
+    assert "lock" in (updates.paths.logs_dir() / "update.log").read_text()
+
+
+def test_auto_run_whose_installer_fails_records_failed_and_restarts_nothing(auto, monkeypatch):
+    remote, work, calls, restarted, _ = auto
+    monkeypatch.setattr(cli, "run_installer", lambda source, flags, log=None: 1)
+    assert cli.main(["update", "--auto-run"]) == 0
+    r = updates.read_result()
+    assert (r["outcome"], r["reason"]) == ("failed", "the installer failed (see ~/.slopymemory/logs/update.log)")
+    assert restarted == []
+
+
+def test_auto_run_offline_records_failed_with_gits_reason(auto, tmp_path):
+    remote, work, calls, restarted, _ = auto
+    remote.rename(tmp_path / "gone.git")                              # the remote no longer answers
+    before = _head(work)
+    assert cli.main(["update", "--auto-run"]) == 0
+    r = updates.read_result()
+    assert r["outcome"] == "failed" and "does not appear to be a git repository" in r["reason"]
+    assert _head(work) == before and calls == []
+
+
+def test_auto_run_with_automatic_updates_off_does_nothing(auto):
+    remote, work, calls, restarted, _ = auto
+    updates.set_auto(False)
+    before = _head(work)
+    assert cli.main(["update", "--auto-run"]) == 0
+    assert not updates.result_file().exists() and _head(work) == before and calls == []
+
+
+def test_auto_run_never_raises_and_records_an_unexpected_error(auto, monkeypatch):
+    monkeypatch.setattr(cli, "_restart", lambda s: (_ for _ in ()).throw(RuntimeError("boom\nsecond line")))
+    monkeypatch.setattr(cli, "running_stores", lambda: (_ for _ in ()).throw(RuntimeError("boom\nsecond line")))
+    assert cli.main(["update", "--auto-run"]) == 0
+    r = updates.read_result()
+    assert (r["outcome"], r["reason"]) == ("failed", "boom")
+    assert "Traceback" in (updates.paths.logs_dir() / "update.log").read_text()
+
+
+def test_auto_run_waits_for_the_session_that_spawned_it_to_exit(auto):
+    remote, work, calls, restarted, ours = auto
+    p = subprocess.Popen(["bash", "-c", "exec -a slopymem-mcp sleep 1"])
+    try:
+        ours.add(p.pid)
+        import threading
+        threading.Thread(target=p.wait, daemon=True).start()          # reap it, as its harness would
+        assert cli.main(["update", "--auto-run", "--after-pid", str(p.pid)]) == 0
+        assert updates.read_result()["outcome"] == "ok"
+    finally:
+        p.kill(); p.wait()
+
+
+def test_auto_update_on_and_off_change_the_record_and_say_so(installed, capsys):
+    assert cli.main(["update", "--auto-update", "on"]) == 0 and updates.auto_update() is True
+    assert "automatic updates: on" in capsys.readouterr().out
+    assert cli.main(["update", "--auto-update", "off"]) == 0 and updates.auto_update() is False
+    assert "automatic updates: off" in capsys.readouterr().out
+
+
+def test_auto_update_without_an_install_record_refuses(tmp_home, capsys):
+    tmp_home.mkdir(parents=True, exist_ok=True)
+    assert cli.main(["update", "--auto-update", "on"]) == 1
+    assert "install record" in capsys.readouterr().err and not updates.install_file().exists()
+
+
+@pytest.fixture
+def at_060(installed, tmp_path, monkeypatch):
+    remote, work, _ = installed
+    _publish(tmp_path, remote, "0.5.0")
+    other = tmp_path / "o0.5.0"
+    cl = other / "CHANGELOG.md"
+    cl.write_text(cl.read_text().replace("# Changelog\n\n", "# Changelog\n\n## 0.6.0\n\n- the newest one\n\n"))
+    _git("-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-qam", "0.6.0", cwd=other)
+    _git("push", "-q", "origin", "HEAD", cwd=other)
+    _git("pull", "-q", "--ff-only", cwd=work)
+    monkeypatch.setattr(updates, "installed", lambda: "0.6.0")
+    return work
+
+
+def test_notes_prints_the_sections_since_the_last_automatic_runs_from(at_060, capsys):
+    updates.write_result({"from": "0.4.0", "to": "0.6.0", "outcome": "ok", "reason": None, "at": "x", "offers_waiting": []})
+    assert cli.main(["update", "--notes"]) == 0
+    out = capsys.readouterr().out
+    assert "the newest one" in out and "a newer one" in out and "the current one" not in out
+
+
+def test_notes_without_an_ok_result_prints_the_newest_section_only(at_060, capsys):
+    assert cli.main(["update", "--notes"]) == 0
+    out = capsys.readouterr().out
+    assert "the newest one" in out and "a newer one" not in out and "the current one" not in out
+
+
+def test_auto_run_restarts_the_other_stores_when_one_will_not_and_says_which(auto, monkeypatch):
+    from slopymemory.store import Store
+    a, b = (Store(name=n, dialect="coding", port=p, database=f"{n}_db", postgres="system") for n, p in (("a", 8780), ("b", 8781)))
+    monkeypatch.setattr(cli, "running_stores", lambda: [a, b])
+    restarted = []
+    def restart(s):
+        if s.name == "a":
+            raise RuntimeError("a: the backup failed\nmore")
+        restarted.append(s.name)
+    monkeypatch.setattr(cli, "_restart", restart)
+    assert cli.main(["update", "--auto-run"]) == 0
+    r = updates.read_result()
+    assert restarted == ["b"] and r["outcome"] == "failed" and "store a did not restart" in r["reason"]
+    assert "the backup failed" in r["reason"]

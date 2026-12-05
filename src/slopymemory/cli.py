@@ -243,9 +243,13 @@ def cmd_doctor(a) -> int:
     return run_all()
 
 
-def run_installer(source: Path, flags: list[str]) -> int:
-    """The installer is the one update path for the venv: idempotent, it repairs and changes nothing already right."""
-    return subprocess.run([str(source / "install.sh"), *flags]).returncode
+def run_installer(source: Path, flags: list[str], log=None) -> int:
+    """The installer is the one update path for the venv: idempotent, it repairs and changes nothing already right.
+    With a log (the automatic run) its output goes there and it never waits on a terminal."""
+    if log is None:
+        return subprocess.run([str(source / "install.sh"), *flags]).returncode
+    return subprocess.run([str(source / "install.sh"), *flags], stdin=subprocess.DEVNULL, stdout=log,
+                          stderr=subprocess.STDOUT).returncode
 
 
 def running_stores() -> list[Store]:
@@ -270,14 +274,60 @@ def _changes_between(changelog: str, old: str, new: str) -> str:
     return "\n".join(out).strip()
 
 
+def _newest_section(changelog: str) -> str:
+    out = []
+    for line in changelog.splitlines():
+        if re.match(r"^## \S+\s*$", line):
+            if out:
+                break
+            out.append(line)
+        elif out:
+            out.append(line)
+    return "\n".join(out).strip()
+
+
+class _ClonePlease(Exception):
+    """A clone an update must not touch: `short` for the automatic run's result line, `long` for a person."""
+    def __init__(self, short: str, long: str):
+        super().__init__(short)
+        self.short, self.long = short, long
+
+
+def _clone_to_update(info: dict) -> Path:
+    """The recorded source clone, when an update may touch it: git there, the clone there, no local changes. Both
+    the asked and the automatic update check it the same way."""
+    if not isinstance(info.get("source"), str) or not info["source"]:
+        raise _ClonePlease("the install record names no source clone",
+                           "the install record names no source clone — re-run ./install.sh in your clone — see SETUP.md#update")
+    source, remote = Path(info["source"]), info.get("remote")
+    if shutil.which("git") is None:
+        raise _ClonePlease("git is not on PATH", "git is not on PATH — update by hand: `git pull` in your clone, "
+                           "then `./install.sh` — see SETUP.md#update")
+    if not (source / ".git").exists():
+        how = f"`git clone {remote}` and run `./install.sh` in it" if remote else "clone slopymemory again and run `./install.sh`"
+        raise _ClonePlease(f"the clone it was installed from ({source}) is gone",
+                           f"the clone this was installed from ({source}) is gone — {how} — see SETUP.md#update")
+    dirty = subprocess.run(["git", "-C", str(source), "status", "--porcelain"], capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL).stdout.strip()
+    if dirty:
+        raise _ClonePlease(f"the clone at {source} has local changes",
+                           f"the clone at {source} has local changes; an update never overwrites them:\n{dirty}\n"
+                           "commit or stash them, then run it again — see SETUP.md#update")
+    return source
+
+
 def cmd_update(a) -> int:
-    if a.check:
+    if a.auto_run:
+        return cmd_auto_run(a)
+    if a.check or a.auto_update:
         try:
-            updates.set_check(a.check == "on")
+            (updates.set_check if a.check else updates.set_auto)((a.check or a.auto_update) == "on")
         except ValueError as e:
             return fail(f"{e} — re-run ./install.sh in your clone to write one — see SETUP.md#update")
-        print(f"the daily update check is {a.check}")
+        print(f"the daily update check is {a.check}" if a.check else f"automatic updates: {a.auto_update}")
         return 0
+    if a.notes:
+        return _print_notes()
     info = updates.read_install()
     if updates.install_state() == "unreadable":
         return fail(f"the install record {updates.install_file()} is unreadable — re-run ./install.sh in your clone "
@@ -285,18 +335,10 @@ def cmd_update(a) -> int:
     if not info:
         return fail("this install has no install record (installed before 0.4) — update by hand: `git pull` in your "
                     "clone, then `./install.sh` — see SETUP.md#update")
-    if not isinstance(info.get("source"), str) or not info["source"]:
-        return fail("the install record names no source clone — re-run ./install.sh in your clone — see SETUP.md#update")
-    source, remote = Path(info["source"]), info.get("remote")
-    if shutil.which("git") is None:
-        return fail("git is not on PATH — update by hand: `git pull` in your clone, then `./install.sh` — see SETUP.md#update")
-    if not (source / ".git").exists():
-        how = f"`git clone {remote}` and run `./install.sh` in it" if remote else "clone slopymemory again and run `./install.sh`"
-        return fail(f"the clone this was installed from ({source}) is gone — {how} — see SETUP.md#update")
-    dirty = subprocess.run(["git", "-C", str(source), "status", "--porcelain"], capture_output=True, text=True).stdout.strip()
-    if dirty:
-        return fail(f"the clone at {source} has local changes; an update never overwrites them:\n{dirty}\n"
-                    "commit or stash them, then run it again — see SETUP.md#update")
+    try:
+        source = _clone_to_update(info)
+    except _ClonePlease as e:
+        return fail(e.long)
     old = updates.installed()
     pull = subprocess.run(["git", "-C", str(source), "pull", "--ff-only", "--tags"], capture_output=True, text=True)
     if pull.returncode != 0:
@@ -320,6 +362,131 @@ def cmd_update(a) -> int:
         else:
             print(f"{st.name}: not restarted — it keeps the old code until `slopymem stop {st.name}` and `start`")
     return 0
+
+
+def _print_notes() -> int:
+    """What changed: from the last automatic run's starting version when it went through, else the newest section,
+    read from the recorded clone (it is what is installed)."""
+    info = updates.read_install()
+    if not info or not isinstance(info.get("source"), str) or not info["source"]:
+        return fail("there is no valid install record (~/.slopymemory/install.toml) to find the clone's CHANGELOG — "
+                    "see SETUP.md#update")
+    try:
+        changelog = (Path(info["source"]) / "CHANGELOG.md").read_text()
+    except (OSError, ValueError) as e:
+        return fail(f"cannot read the CHANGELOG of the clone at {info['source']}: {e} — see SETUP.md#update")
+    r = updates.read_result()
+    prev = r.get("from") if r.get("outcome") == "ok" and isinstance(r.get("from"), str) else None
+    print((_changes_between(changelog, prev, updates.installed()) if prev else "") or _newest_section(changelog))
+    return 0
+
+
+class _AutoStop(Exception):
+    """An automatic run ending with a result: outcome "failed" or "blocked", and why."""
+    def __init__(self, outcome: str, reason: str):
+        super().__init__(reason)
+        self.outcome, self.reason = outcome, reason
+
+
+# Never a prompt: nobody is at a terminal to answer one; a remote that wants a password simply fails.
+_GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes"}
+
+
+def _git_auto(source: Path, log, *args: str) -> subprocess.CompletedProcess:
+    out = subprocess.run(["git", "-C", str(source), *args], capture_output=True, text=True, timeout=300,
+                         stdin=subprocess.DEVNULL, env={**os.environ, **_GIT_ENV})
+    log.write(f"$ git {' '.join(args)} -> {out.returncode}\n{out.stderr}")
+    log.flush()
+    return out
+
+
+def _git_reason(out: subprocess.CompletedProcess) -> str:
+    lines = [l for l in (out.stderr or "").strip().splitlines() if l.strip()]
+    return lines[0] if lines else f"git exited with status {out.returncode}"
+
+
+def cmd_auto_run(a) -> int:
+    """The unattended update a launcher's exit starts. It always exits 0 and never raises: whatever happens is in
+    update-result.json (told once, next session) and update.log — except "nothing to do" and a skip (a session
+    alive, another run), which leave the last result alone for the next session's exit to retry."""
+    import datetime as dt
+    import time
+    import traceback
+    try:
+        if not updates.auto_update() or not (latest := updates.newer()):
+            return 0
+        old = updates.installed()
+        paths.logs_dir().mkdir(parents=True, exist_ok=True)
+        with open(paths.logs_dir() / "update.log", "a") as log:
+            log.write(f"=== {dt.datetime.now(dt.timezone.utc).isoformat()} slopymem update --auto-run {old} -> {latest}\n")
+            log.flush()
+            result = {"from": old, "to": latest, "outcome": "ok", "reason": None, "offers_waiting": []}
+            try:
+                if a.after_pid:
+                    deadline = time.monotonic() + 10
+                    while time.monotonic() < deadline:
+                        try:
+                            os.kill(a.after_pid, 0)
+                        except ProcessLookupError:
+                            break
+                        except OSError:
+                            pass
+                        time.sleep(0.1)
+                if alive := updates.launchers_alive({os.getpid()}):
+                    log.write(f"skipped: a launcher is still running (pid {', '.join(map(str, alive))})\n")
+                    return 0
+                with updates.hold_update_lock() as held:
+                    if not held:
+                        log.write("skipped: another update holds the update lock\n")
+                        return 0
+                    _auto_update_clone(latest, old, log)
+            except _AutoStop as e:
+                result.update(outcome=e.outcome, reason=e.reason)
+            except Exception as e:
+                traceback.print_exc(file=log)
+                result.update(outcome="failed", reason=(str(e).strip().splitlines() or [type(e).__name__])[0])
+            log.write(f"{result['outcome']}" + (f": {result['reason']}" if result["reason"] else "") + "\n")
+            result["at"] = dt.datetime.now(dt.timezone.utc).isoformat()
+            updates.write_result(result)
+    except Exception:                         # the log or the result itself would not write: nothing left to tell
+        pass
+    return 0
+
+
+def _auto_update_clone(latest: str, old: str, log) -> None:
+    """Steps 4-9 of the automatic run, under the lock: the newest release tag, fast-forward only, then the installer
+    in its automatic mode, then a restart of every running store. Raises _AutoStop for a result other than ok."""
+    try:
+        source = _clone_to_update(updates.read_install() or {})
+    except _ClonePlease as e:
+        raise _AutoStop("failed", e.short)
+    tag = f"v{latest}"
+    if (out := _git_auto(source, log, "fetch", "--tags")).returncode != 0:
+        raise _AutoStop("failed", _git_reason(out))
+    show = _git_auto(source, log, "show", f"{tag}:CHANGELOG.md")
+    if show.returncode != 0:
+        raise _AutoStop("failed", f"cannot read CHANGELOG.md at {tag}: {_git_reason(show)}")
+    if blocker := updates.manual_blocker(show.stdout, old, latest):
+        raise _AutoStop("blocked", blocker)
+    anc = _git_auto(source, log, "merge-base", "--is-ancestor", "HEAD", tag)
+    if anc.returncode == 1:
+        raise _AutoStop("failed", "the clone has its own commits")
+    if anc.returncode != 0:
+        raise _AutoStop("failed", _git_reason(anc))
+    if (out := _git_auto(source, log, "merge", "--ff-only", tag)).returncode != 0:
+        raise _AutoStop("failed", _git_reason(out))
+    if run_installer(source, [*updates.install_flags(), "--auto-run"], log=log) != 0:
+        raise _AutoStop("failed", "the installer failed (see ~/.slopymemory/logs/update.log)")
+    stuck = []                                # one store that will not start (a failed backup) stops no other
+    for st in running_stores():
+        try:
+            _restart(st)
+            log.write(f"{st.name}: restarted\n")
+        except Exception as e:
+            log.write(f"{st.name}: did not restart: {e}\n")
+            stuck.append(f"store {st.name} did not restart: {(str(e).strip().splitlines() or [type(e).__name__])[0]}")
+    if stuck:
+        raise _AutoStop("failed", f"updated, but {'; '.join(stuck)}")
 
 
 def cmd_record_install(a) -> int:
@@ -747,8 +914,12 @@ def build() -> argparse.ArgumentParser:
     s = sub.add_parser("remove"); s.add_argument("store"); s.add_argument("--yes", action="store_true"); s.set_defaults(fn=cmd_remove)
     s = sub.add_parser("doctor"); s.set_defaults(fn=cmd_doctor)
     s.add_argument("--report", action="store_true", help="print a block to paste into an issue (nothing is sent; it connects to each store's Postgres for its version)")
-    s = sub.add_parser("update", help="update slopymemory from the clone it was installed from (asked, never automatic)")
+    s = sub.add_parser("update", help="update slopymemory from the clone it was installed from (asked; --auto-update on|off sets the automatic one)")
     s.add_argument("--yes", action="store_true"); s.add_argument("--check", choices=["on", "off"])
+    s.add_argument("--auto-update", choices=["on", "off"], help="update by itself after a session ends")
+    s.add_argument("--notes", action="store_true", help="what changed in the last update")
+    s.add_argument("--auto-run", action="store_true", help=argparse.SUPPRESS)   # a launcher's exit starts it
+    s.add_argument("--after-pid", type=int, help=argparse.SUPPRESS)
     s.set_defaults(fn=cmd_update)
     s = sub.add_parser("record-install")                                   # the installer's own step; not for users
     s.add_argument("--source", required=True); s.add_argument("--flags", default="")
