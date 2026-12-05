@@ -28,6 +28,7 @@ FAKE_SLOPYMEM = '''#!/bin/sh
 echo "fake slopymem $*" >> "$FAKE_LOG"
 case "$1" in
   doctor) cat "$FAKE_DOCTOR"; grep -q '^FAIL' "$FAKE_DOCTOR" && exit 1 || exit 0;;
+  link-command) exit "${FAKE_LINK_RC:-0}";;
   *) exit 0;;
 esac
 '''
@@ -43,12 +44,14 @@ def fakes(tmp_path):
         f = bin_dir / name; f.write_text(text); f.chmod(f.stat().st_mode | stat.S_IEXEC)
     log = tmp_path / "calls.log"; log.write_text("")
     doctor = tmp_path / "doctor.txt"
-    def run(*args, doctor_text=OK_DOCTOR):
+    def run(*args, doctor_text=OK_DOCTOR, extra_env=None, path_first=None):
         doctor.write_text(doctor_text)
-        env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "SLOPYMEM_HOME": str(tmp_path / "home"),
+        first = f"{path_first}:" if path_first else ""
+        env = {**os.environ, "PATH": f"{first}{bin_dir}:{os.environ['PATH']}", "SLOPYMEM_HOME": str(tmp_path / "home"),
                "FAKE_PY": str(bin_dir / "fakepy"), "FAKE_SLOPYMEM": str(bin_dir / "fakeslopymem"),
                "FAKE_DOCTOR": str(doctor), "FAKE_LOG": str(log)}
         env.pop("VIRTUAL_ENV", None)
+        env.update(extra_env or {})
         p = subprocess.run(["bash", str(SCRIPT), *args], capture_output=True, text=True, env=env, cwd=ROOT, timeout=60)
         return p.returncode, p.stdout + p.stderr, log.read_text()
     return run
@@ -67,7 +70,7 @@ def test_six_steps_in_order_and_done_when_the_doctor_is_clean(fakes, tmp_path):
     assert "install-postgres --yes" in calls and "install-model --yes" in calls and "doctor" in calls
     assert "register --detected --no-summary --yes" in calls           # --no-summary: step 6's `summary` is the only copy
     assert "fake slopymem summary" in calls
-    assert "link-command --yes" in calls                                # slopymem on PATH, asked (here: --yes)
+    assert "link-command --installer --yes" in calls                                # slopymem on PATH, asked (here: --yes)
     assert calls.index("link-command") > calls.index("register --detected")
     assert out.rstrip().endswith("Done. Open any project and ask your agent to set up memory.")
     assert (tmp_path / "home" / "venv" / "bin" / "slopymem").exists()
@@ -166,3 +169,28 @@ def test_the_question_is_asked_without_yes_and_a_closed_stdin_answers_the_defaul
 def test_help_lists_the_update_check_flag():
     out = subprocess.run(["bash", str(SCRIPT), "--help"], capture_output=True, text=True).stdout
     assert "--no-update-check" in out
+
+
+def _ubin(tmp_path):
+    b = tmp_path / "ubin"; b.mkdir(exist_ok=True)
+    return b
+
+
+def test_the_closing_line_names_slopymem_only_when_it_is_ours(fakes, tmp_path):
+    b = _ubin(tmp_path)
+    (b / "slopymem").symlink_to(tmp_path / "home" / "venv" / "bin" / "slopymem")      # what link-command makes
+    rc, out, _ = fakes("--yes", extra_env={"XDG_BIN_HOME": str(b) + "/"}, path_first=str(b))
+    assert rc == 0 and "The command is slopymem." in out
+
+
+def test_the_closing_line_never_names_someone_elses_slopymem(fakes, tmp_path):
+    b = _ubin(tmp_path)
+    f = b / "slopymem"; f.write_text("#!/bin/sh\necho other tool\n"); f.chmod(0o755)
+    rc, out, _ = fakes("--yes", extra_env={"XDG_BIN_HOME": str(b)}, path_first=str(b))
+    assert rc == 0 and "The command is slopymem." not in out
+    assert f"The command is {tmp_path / 'home' / 'venv'}/bin/slopymem" in out
+
+
+def test_a_failing_link_step_never_stops_the_install(fakes):
+    rc, out, calls = fakes("--yes", extra_env={"FAKE_LINK_RC": "1"})
+    assert rc == 0 and "doctor" in calls and out.rstrip().endswith("set up memory.")

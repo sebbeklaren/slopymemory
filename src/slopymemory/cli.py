@@ -441,6 +441,7 @@ def cmd_link_command(a) -> int:
     `slopymem` or a blocked folder is said and the install goes on — the full path always works."""
     from . import command_link as cl
     b, target = cl.bin_dir(), paths.venv_python().parent / "slopymem"
+    declined = paths.home() / "command-link-declined"     # a no given to the installer, remembered across updates
     state = cl.state(b, target)
     if state == "present":
         print(f"slopymem is already linked in {b}")
@@ -450,9 +451,15 @@ def cmd_link_command(a) -> int:
         except OSError as e:
             print(f"slopymem not linked: {e}; the command is {target}")
         return 0
+    elif a.installer and declined.exists():
+        print(f"slopymem not linked: you said no earlier (slopymem link-command asks again); the command is {target}")
+        return 0
     elif not confirm(f"put slopymem on your PATH: link {b / cl.NAME} -> {target}?", a.yes):
+        if a.installer and paths.home().is_dir():
+            declined.write_text("no\n")          # every `slopymem update` re-runs the installer: ask once
         print(f"not linked; the command is {target}"); return 0
     else:
+        declined.unlink(missing_ok=True)
         try:
             cl.ensure(b, target)
         except OSError as e:
@@ -752,7 +759,9 @@ def build() -> argparse.ArgumentParser:
     s.add_argument("--no-summary", action="store_true", help="suppress the first-run summary this prints when something changed")
     s.set_defaults(fn=cmd_register)
     s = sub.add_parser("link-command", help="put slopymem on your PATH: a link in ~/.local/bin (asks first)")
-    s.add_argument("--yes", action="store_true"); s.set_defaults(fn=cmd_link_command)
+    s.add_argument("--yes", action="store_true")
+    s.add_argument("--installer", action="store_true", help=argparse.SUPPRESS)   # install.sh: a remembered no wins
+    s.set_defaults(fn=cmd_link_command)
     s = sub.add_parser("summary", help="what slopymemory changed on this machine (read-only)"); s.set_defaults(fn=cmd_summary)
     s = sub.add_parser("harness-memory", help="switch a harness's own file memory off or back on (asked; reversible)")
     s.add_argument("action", choices=["off", "on", "status"])

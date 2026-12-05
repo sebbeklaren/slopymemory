@@ -9,7 +9,8 @@ No store restart needed: the installer and the command changed.
 
 - `slopymem` works by name after an install: the installer offers (asks first) to put a link to it in `~/.local/bin`
   (or `$XDG_BIN_HOME`). It never edits your shell's rc files; when that folder is not on your PATH it tells you the
-  line to add. A `slopymem` there that is not slopymemory's is left alone. Later: `slopymem link-command`.
+  line to add. A `slopymem` there that is not slopymemory's is left alone. A no is remembered, so `slopymem update`
+  does not ask again; `slopymem link-command` asks again when you run it yourself.
   `install.sh --plan` lists it under `command_link`; `slopymem uninstall` removes the link.
 
 ## 0.6.6

@@ -636,3 +636,18 @@ def test_uninstall_lists_and_removes_the_command_link_but_never_a_foreign_one(tm
     head = out[:out.index("remove these?")]
     assert code == 0 and f"the command link {b / 'slopymem'}" in head
     assert f"removed the command link {b / 'slopymem'}" in out and not (b / "slopymem").is_symlink()
+
+
+def test_a_no_at_install_time_is_remembered_and_an_explicit_run_asks_again(tmp_home, tmp_path, monkeypatch):
+    """`slopymem update` re-runs the installer: a user who said no is not asked on every update, not even under --yes;
+    `slopymem link-command` typed by hand asks again."""
+    tmp_home.mkdir(exist_ok=True)
+    b = _bin(tmp_path, monkeypatch)
+    code, out = run(["link-command", "--installer"], stdin="n\n")
+    assert code == 0 and not (b / "slopymem").exists()
+    code, out = run(["link-command", "--installer", "--yes"])
+    assert code == 0 and "you said no earlier" in out and "slopymem link-command" in out and not (b / "slopymem").exists()
+    code, out = run(["link-command"], stdin="y\n")
+    assert code == 0 and (b / "slopymem").is_symlink()
+    code, out = run(["link-command", "--installer"], stdin="")
+    assert "already linked" in out

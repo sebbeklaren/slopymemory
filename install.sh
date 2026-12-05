@@ -120,7 +120,7 @@ else
   echo "skipped (--no-harness); register later: slopymem register <harness>"
 fi
 # slopymem on PATH: a link in ~/.local/bin ($XDG_BIN_HOME), asked first; never a shell rc edit, never a failure
-"$VENV/bin/slopymem" link-command $YESFLAG
+"$VENV/bin/slopymem" link-command --installer $YESFLAG || echo "slopymem was not linked (see above); the command is $VENV/bin/slopymem"
 
 say "6/6 doctor"
 # The doctor is the report, not a gate: it runs to the end and every FAIL line names its section in SETUP.md. Its
@@ -132,7 +132,9 @@ grep -q '^doctor:' "$REPORT" || { echo "the doctor did not run to its verdict li
 "$VENV/bin/slopymem" summary || true
 FAILS="$(awk '$1 == "FAIL" {print $2}' "$REPORT")"
 N="$(printf '%s\n' "$FAILS" | grep -c . || true)"
-if [ "$(command -v slopymem 2>/dev/null || true)" = "${XDG_BIN_HOME:-$HOME/.local/bin}/slopymem" ]; then
+# by what it runs, not by where it is: a `slopymem` on PATH that is someone else's is never called ours
+ON_PATH="$(command -v slopymem 2>/dev/null || true)"
+if [ -n "$ON_PATH" ] && [ "$(readlink -f "$ON_PATH" 2>/dev/null || true)" = "$(readlink -f "$VENV/bin/slopymem" 2>/dev/null || true)" ]; then
   printf 'The command is slopymem.\n'
 else
   printf 'The command is %s/bin/slopymem (slopymem link-command puts it on your PATH).\n' "$VENV"
