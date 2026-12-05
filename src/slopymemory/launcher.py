@@ -46,6 +46,7 @@ def fit_description(text: str) -> str:
     return text if len(text) <= DESCRIPTION_CAP else text[:DESCRIPTION_CAP - len(_CUT_MARK)] + _CUT_MARK
 
 
+UPDATE_WAIT_S = 60                  # how long a starting launcher waits for an automatic update to finish
 TEST_HOOKS = ("SLOPYMEM_FAKE_PG", "SLOPYMEM_CWD", "SLOPYMEM_SERVER_CMD")   # env-driven fakes the tests inject
 
 
@@ -456,6 +457,11 @@ class Launcher:
         # The daily update check (only if the user said yes at install): a daemon thread, never waited on — a tool
         # call reads whatever the cache says, so a slow network can never delay a reply.
         threading.Thread(target=updates.refresh, daemon=True).start()
+        # An automatic update rebuilding the venv holds the lock: connect to a store only after it (Settled 2). Past
+        # the bound, start anyway — a stuck update must not cost the session its memory.
+        if not await anyio.to_thread.run_sync(updates.wait_for_update, UPDATE_WAIT_S):
+            print(f"slopymem-mcp: an automatic update still held the lock after {UPDATE_WAIT_S}s; starting anyway",
+                  file=sys.stderr)
         try:
             if self.project_error:                 # a bad --project: never fall back to the start folder
                 raise ConfigError(self.project_error)
@@ -486,6 +492,9 @@ class Launcher:
                     name = self.store.name if self.store else "?"
                     print(f"slopymem-mcp: store {name}: the upstream connection did not close within "
                           f"{srv.DEADLINE_S:.0f}s; cancelling it — see SETUP.md#servers", file=sys.stderr)
+            # The session is over: if automatic updates are on and a newer release is known, start the run detached;
+            # it waits for this pid to exit and skips if any other launcher is alive. Never raises.
+            updates.spawn_auto_run(os.getpid())
 
 
 def main(argv: list[str] | None = None) -> None:

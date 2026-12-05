@@ -547,3 +547,19 @@ def test_report_says_not_running_or_unreachable(tmp_home, monkeypatch):
     Store(name="a", dialect="coding", port=8780, database="a_db", postgres="system").save()
     monkeypatch.setattr(checks, "_postgres_version", lambda s: None)
     assert "Postgres not running or unreachable" in checks.report()
+
+
+def test_update_check_names_the_automatic_setting_and_the_last_run(tmp_home, monkeypatch):
+    import json, time
+    from slopymemory import updates
+    tmp_home.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(updates, "installed", lambda: "0.6.8")
+    updates.write_install(Path("/nonexistent"), [], True, "https://example.invalid/x.git")
+    updates.cache_file().write_text(json.dumps({"checked": time.time(), "latest": "0.6.8", "error": None}))
+    f = checks.by_id("update").run()
+    assert f.ok and f.detail == "slopymemory 0.6.8 is the newest known; automatic updates off"
+    updates.set_auto(True)
+    updates.write_result({"from": "0.6.7", "to": "0.6.8", "outcome": "failed",
+                          "reason": "updated, but store a did not restart", "at": "t"})
+    f = checks.by_id("update").run()
+    assert f.ok and f.detail == "slopymemory 0.6.8 is the newest known; automatic updates on; last: failed 0.6.7→0.6.8"

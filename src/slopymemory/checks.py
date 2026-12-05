@@ -373,15 +373,19 @@ def _update() -> Finding:
     if state == "unreadable":
         return Finding(True, f"slopymemory {v}; the install record {updates.install_file()} is unreadable — re-run "
                              "./install.sh in your clone to rewrite it — see SETUP.md#update")
+    auto = f"; automatic updates {'on' if updates.auto_update() else 'off'}"
+    if last := updates.read_result():                   # a failed run is told here, not failed: the machine works
+        auto += f"; last: {last.get('outcome', '?')} {last.get('from', '?')}→{last.get('to', '?')}"
     if not info.get("update_check"):
-        return Finding(True, f"slopymemory {v}; the daily update check is off (slopymem update --check on)")
+        return Finding(True, f"slopymemory {v}; the daily update check is off (slopymem update --check on){auto}")
     if not info.get("remote"):
         return Finding(True, f"slopymemory {v}; no remote recorded (not installed from a git clone), so no update "
-                             "check can run — update by hand, see SETUP.md#update")
+                             f"check can run — update by hand, see SETUP.md#update{auto}")
     if cache.get("error"):
-        return Finding(True, f"slopymemory {v}; the last update check failed: {cache['error']}")
+        return Finding(True, f"slopymemory {v}; the last update check failed: {cache['error']}{auto}")
     n = updates.newer()
-    return Finding(True, f"slopymemory {v}; {n} is available — run `slopymem update`" if n else f"slopymemory {v} is the newest known")
+    return Finding(True, (f"slopymemory {v}; {n} is available — run `slopymem update`" if n
+                          else f"slopymemory {v} is the newest known") + auto)
 
 
 class ReportRefused(Exception):

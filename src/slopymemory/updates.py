@@ -121,6 +121,7 @@ _LINES = {
     "failed": "slopymemory could not update itself to {to}: {reason} — run: slopymem update",
     "blocked": "slopymemory {to} needs a manual update ({reason}) — run: slopymem update",
 }
+_UPDATED_BUT = "updated, but "
 
 
 def untold(audience: str) -> str | None:
@@ -131,7 +132,13 @@ def untold(audience: str) -> str | None:
     key = f"told_{audience}"
     if line is None or r.get(key) is True:
         return None
-    text = line.format(**{k: r.get(k) if r.get(k) is not None else "?" for k in ("from", "to", "reason")})
+    fields = {k: r.get(k) if r.get(k) is not None else "?" for k in ("from", "to", "reason")}
+    if r.get("outcome") == "failed" and str(fields["reason"]).startswith(_UPDATED_BUT):
+        # The code moved but a store did not restart: "could not update itself" would be wrong.
+        text = "slopymemory updated itself {from} → {to}, but {rest}".format(
+            **fields, rest=str(fields["reason"])[len(_UPDATED_BUT):])
+    else:
+        text = line.format(**fields)
     try:
         r[key] = True
         write_result(r)
@@ -303,6 +310,30 @@ def newer() -> str | None:
 
 
 def notice() -> str | None:
+    """The line the agent's first tool reply carries: the last automatic run's result if the agent was not told yet,
+    else a newer release, worded by whether it will install itself."""
+    if told := untold("agent"):
+        return told
     v = newer()
-    return (f"slopymemory v{v} is available (installed v{installed()}) — tell the user: run `slopymem update`."
-            if v else None)
+    if not v:
+        return None
+    if auto_update():
+        return f"slopymemory v{v} is out and installs itself after this session"
+    return f"slopymemory v{v} is available (installed v{installed()}) — tell the user: run `slopymem update`."
+
+
+def spawn_auto_run(pid: int, popen=subprocess.Popen) -> bool:
+    """At a launcher's exit: start `slopymem update --auto-run` detached (its own session, output appended to
+    logs/update.log), only when automatic updates are on and a newer release is known. True when started; never
+    raises — a launcher's exit must not fail on an optional step."""
+    try:
+        if not auto_update() or not newer():
+            return False
+        log = paths.logs_dir() / "update.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with open(log, "a") as out:                    # the child keeps its own copy of the descriptor
+            popen([str(paths.venv_python().parent / "slopymem"), "update", "--auto-run", "--after-pid", str(pid)],
+                  stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+        return True
+    except Exception:
+        return False

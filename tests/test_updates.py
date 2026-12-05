@@ -325,3 +325,65 @@ def test_manual_blocker_names_the_first_manual_section_after_the_installed_one()
     assert updates.manual_blocker(_LOG, "0.6.7", "0.6.9") == "0.6.8: Manual update: run the installer by hand, the layout changed."
     assert updates.manual_blocker(_LOG, "0.6.8", "0.6.9") is None
     assert updates.manual_blocker(_LOG, "0.6.7", "0.6.7") is None
+
+
+def test_untold_words_an_update_whose_store_did_not_restart_as_updated_but(home):
+    updates.write_result({"from": "0.6.7", "to": "0.6.8", "outcome": "failed",
+                          "reason": "updated, but store a did not restart: port busy", "at": "t"})
+    line = "slopymemory updated itself 0.6.7 → 0.6.8, but store a did not restart: port busy"
+    assert updates.untold("user") == line and updates.untold("agent") == line
+
+
+def test_the_agent_notice_says_the_untold_result_first_then_the_newer_release_worded_by_the_setting(home, tmp_path,
+                                                                                                   monkeypatch):
+    monkeypatch.setattr(updates, "installed", lambda: "0.6.7")
+    updates.write_install(tmp_path, [], True, None, auto_update=True)
+    updates.cache_file().write_text(json.dumps({"checked": time.time(), "latest": "0.6.9", "error": None}))
+    updates.write_result({"from": "0.6.6", "to": "0.6.7", "outcome": "ok", "reason": None, "at": "t"})
+    assert updates.notice() == "slopymemory updated itself 0.6.6 → 0.6.7. What changed: slopymem update --notes"
+    assert updates.untold("user") is not None                  # the agent's telling left the user's untouched
+    assert updates.notice() == "slopymemory v0.6.9 is out and installs itself after this session"
+    updates.set_auto(False)
+    assert updates.notice() == ("slopymemory v0.6.9 is available (installed v0.6.7) — tell the user: run "
+                                "`slopymem update`.")
+
+
+class _Popen:
+    def __init__(self, fail=None):
+        self.calls, self.fail = [], fail
+
+    def __call__(self, argv, **kw):
+        if self.fail:
+            raise self.fail
+        self.calls.append((argv, kw))
+        return object()
+
+
+def test_spawn_auto_run_starts_one_detached_run_only_when_auto_is_on_and_a_newer_release_is_known(home, tmp_path,
+                                                                                                monkeypatch):
+    monkeypatch.setattr(updates, "installed", lambda: "0.6.7")
+    p = _Popen()
+    assert updates.spawn_auto_run(42, popen=p) is False                        # no install record
+    updates.write_install(tmp_path, [], True, None, auto_update=False)
+    updates.cache_file().write_text(json.dumps({"checked": time.time(), "latest": "0.6.8", "error": None}))
+    assert updates.spawn_auto_run(42, popen=p) is False                        # automatic updates off
+    updates.set_auto(True)
+    updates.cache_file().write_text(json.dumps({"checked": time.time(), "latest": "0.6.7", "error": None}))
+    assert updates.spawn_auto_run(42, popen=p) is False and p.calls == []      # nothing newer
+    updates.cache_file().write_text(json.dumps({"checked": time.time(), "latest": "0.6.8", "error": None}))
+    assert updates.spawn_auto_run(42, popen=p) is True
+    [(argv, kw)] = p.calls
+    from slopymemory import paths
+    assert argv == [str(paths.venv_python().parent / "slopymem"), "update", "--auto-run", "--after-pid", "42"]
+    assert kw["start_new_session"] is True and kw["stdin"] is subprocess.DEVNULL
+    assert kw["stdout"].name == str(home / "logs" / "update.log") and kw["stderr"] is subprocess.STDOUT
+    assert "a" in kw["stdout"].mode
+
+
+def test_spawn_auto_run_never_raises(home, tmp_path, monkeypatch):
+    monkeypatch.setattr(updates, "installed", lambda: "0.6.7")
+    updates.write_install(tmp_path, [], True, None, auto_update=True)
+    updates.cache_file().write_text(json.dumps({"checked": time.time(), "latest": "0.6.8", "error": None}))
+    assert updates.spawn_auto_run(42, popen=_Popen(fail=FileNotFoundError("no slopymem"))) is False
+    monkeypatch.setattr(updates, "newer", lambda: (_ for _ in ()).throw(ValueError("x")))
+    assert updates.spawn_auto_run(42, popen=_Popen()) is False

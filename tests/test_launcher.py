@@ -787,6 +787,106 @@ async def test_project_named_through_a_symlink_serves_the_same_store(tmp_home, t
         server.stop(Store.load("repo"))
 
 
+
+def _fake_slopymem(tmp_home: Path, tmp_path: Path) -> Path:
+    """The venv's `slopymem` a launcher's exit would start: here it only records its arguments."""
+    marker = tmp_path / "auto-runs"
+    exe = tmp_home / "venv" / "bin" / "slopymem"
+    exe.parent.mkdir(parents=True, exist_ok=True)
+    exe.write_text(f'#!/bin/sh\necho "$@" >> "{marker}"\n')
+    exe.chmod(0o755)
+    return marker
+
+
+async def _one_session(folder: Path, tmp_home: Path) -> None:
+    params = launcher_params(folder, tmp_home, SLOPYMEM_PYTHON=str(tmp_home / "venv" / "bin" / "python"))
+    async with stdio_client(params) as (rd, wr):
+        async with ClientSession(rd, wr) as s:
+            await s.initialize()
+
+
+async def test_a_session_end_starts_one_automatic_run_only_when_it_is_on_and_a_newer_release_is_known(tmp_home,
+                                                                                                    tmp_path):
+    import json, time
+    from slopymemory import updates
+    folder = tmp_path / "fresh"; folder.mkdir()
+    tmp_home.mkdir(parents=True, exist_ok=True)
+    marker = _fake_slopymem(tmp_home, tmp_path)
+    updates.write_install(tmp_path, [], True, None, auto_update=False)     # no remote: the background check does nothing
+    updates.cache_file().write_text(json.dumps({"checked": time.time(), "latest": "999.0.0", "error": None}))
+    await _one_session(folder, tmp_home)
+    await asyncio.sleep(1)
+    assert not marker.exists()                                         # automatic updates off: nothing started
+    updates.set_auto(True)
+    await _one_session(folder, tmp_home)
+    for _ in range(100):
+        if marker.exists():
+            break
+        await asyncio.sleep(0.1)
+    await asyncio.sleep(0.5)
+    [line] = marker.read_text().splitlines()
+    assert line.startswith("update --auto-run --after-pid ") and line.split()[-1].isdigit()
+    assert (tmp_home / "logs" / "update.log").exists()
+
+
+async def test_a_launcher_waits_while_an_update_holds_the_lock_and_proceeds_after(tmp_home, tmp_path):
+    import threading, time
+    from slopymemory import updates
+    folder = tmp_path / "fresh"; folder.mkdir()
+    tmp_home.mkdir(parents=True, exist_ok=True)
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with updates.hold_update_lock() as got:
+            assert got
+            held.set()
+            release.wait(10)
+    th = threading.Thread(target=hold); th.start()
+    try:
+        held.wait(5)
+        threading.Timer(2.0, release.set).start()
+        t0 = time.monotonic()
+        async with stdio_client(launcher_params(folder, tmp_home)) as (rd, wr):
+            async with ClientSession(rd, wr) as s:
+                await s.initialize()
+                assert time.monotonic() - t0 >= 1.8                     # not answered while the update ran
+                assert [t.name for t in (await s.list_tools()).tools] == ["memory_init"]
+    finally:
+        release.set(); th.join()
+
+
+async def test_the_run_waits_off_the_event_loop_says_a_timeout_and_spawns_after_the_server_returns(tmp_home,
+                                                                                                tmp_path,
+                                                                                                monkeypatch, capsys):
+    import contextlib, threading
+    from slopymemory import launcher as L, updates
+    folder = tmp_path / "fresh"; folder.mkdir()
+    monkeypatch.setenv("SLOPYMEM_CWD", str(folder))
+    order = []
+
+    def wait(timeout_s=60):
+        order.append(("wait", timeout_s, threading.current_thread() is threading.main_thread()))
+        return False
+    monkeypatch.setattr(updates, "wait_for_update", wait)
+    monkeypatch.setattr(updates, "spawn_auto_run", lambda pid: order.append(("spawn", pid)) or True)
+
+    @contextlib.asynccontextmanager
+    async def fake_stdio():
+        yield None, None
+    monkeypatch.setattr(L, "stdio_server", fake_stdio)
+    launcher = L.Launcher()
+    real_resolve = launcher.resolve
+    launcher.resolve = lambda: order.append(("resolve",)) or real_resolve()
+
+    async def serve(read, write, options):
+        order.append(("serve",))
+    launcher.server.run = serve
+    await launcher.run()
+    assert order == [("wait", 60, False), ("resolve",), ("serve",), ("spawn", os.getpid())]
+    err = capsys.readouterr().err
+    assert len([l for l in err.splitlines() if "update" in l and "60" in l]) == 1, err
+
+
 @pytest.fixture(autouse=True)
 def _backup_step_passes(fake_pg_dump):
     """These tests start stores that have no real database; the backup before a first start is not their subject."""

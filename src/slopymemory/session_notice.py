@@ -1,14 +1,14 @@
 """`slopymem session-notice`: what a harness's session-start hook prints. In a folder with no store, the user is told
 in one line and the agent gets the no-store notice — once per folder, so a folder the user leaves without memory is
-not nagged about. Anywhere else (a store, home, `/`, an ancestor of a linked folder) it prints nothing.
+not nagged about. The last automatic update's result is told once, in any folder (a store, home, `/`), to both.
 
-It never raises and starts nothing: a hook that failed or hung would cost every session in every folder. The only
-file it writes is `<home>/noticed`, one folder per line, and only when the home exists."""
+It never raises and starts nothing: a hook that failed or hung would cost every session in every folder. It writes
+only `<home>/noticed` (one folder per line, and only when the home exists) and the update result's told mark."""
 import json
 import os
 from pathlib import Path
 
-from . import paths
+from . import paths, updates
 from .provision import refuse_unsuitable_dir
 from .registry import Registry
 from .usage_rules import no_store_notice
@@ -23,23 +23,42 @@ def _folder(stdin_text: str) -> Path:
     return Path(cwd if isinstance(cwd, str) and cwd else os.getcwd()).resolve()
 
 
-def output(stdin_text: str) -> str:
-    """The hook's stdout: one JSON object, or "" when there is nothing to say."""
+def _no_store(folder: Path) -> bool:
+    """True once per folder that has no store and could hold one (then recorded as told)."""
     try:
-        folder = _folder(stdin_text)
         reg = Registry.load()
         if reg.resolve(folder) is not None:
-            return ""
+            return False
         refuse_unsuitable_dir(folder, reg)               # home, `/`, an ancestor of a linked folder: never a store
         seen_file = paths.home() / "noticed"
         if seen_file.exists() and str(folder) in seen_file.read_text().splitlines():
-            return ""
+            return False
         if paths.home().is_dir():
             with open(seen_file, "a") as f:
                 f.write(f"{folder}\n")
     except Exception:                                     # refused (home, `/`, an ancestor), a broken registry, an unreadable file: say nothing
+        return False
+    return True
+
+
+def output(stdin_text: str) -> str:
+    """The hook's stdout: one JSON object, or "" when there is nothing to say."""
+    try:
+        folder = _folder(stdin_text)
+    except Exception:
         return ""
-    return json.dumps({
-        "systemMessage": f"slopymemory: no memory store for {folder} — nothing is saved here. "
-                         "Ask Claude to set one up, or ignore this folder.",
-        "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": no_store_notice(folder)}})
+    try:
+        update = updates.untold("user")
+    except Exception:
+        update = None
+    no_store = _no_store(folder)
+    user = [update] if update else []
+    agent = [update] if update else []
+    if no_store:
+        user.append(f"slopymemory: no memory store for {folder} — nothing is saved here. "
+                    "Ask Claude to set one up, or ignore this folder.")
+        agent.append(no_store_notice(folder))
+    if not user:
+        return ""
+    return json.dumps({"systemMessage": " ".join(user),
+                       "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "\n\n".join(agent)}})

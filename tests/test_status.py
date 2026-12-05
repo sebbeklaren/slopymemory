@@ -77,3 +77,17 @@ def test_a_broken_registry_fails_with_its_message_not_a_traceback(tmp_home, tmp_
     proj = tmp_path / "proj"; proj.mkdir()
     code, out, err = _status(capsys, "--project", str(proj))
     assert code == 1 and out is None and "registry.toml" in err
+
+
+def test_status_reports_the_latest_release_the_automatic_setting_and_the_last_run(tmp_home, tmp_path, capsys):
+    import time
+    proj = tmp_path / "proj"; proj.mkdir()
+    _, out, _ = _status(capsys, "--project", str(proj))
+    assert out["update"] == {"latest": None, "auto": False, "last": None}
+    tmp_home.mkdir(parents=True, exist_ok=True)
+    updates.write_install(tmp_path, [], True, None, auto_update=True)
+    updates.cache_file().write_text(json.dumps({"checked": time.time(), "latest": "9.9.9", "error": None}))
+    last = {"from": "0.6.7", "to": "0.6.8", "outcome": "ok", "reason": None, "at": "t"}
+    updates.write_result(last)
+    _, out, _ = _status(capsys, "--project", str(proj))
+    assert out["update"] == {"latest": "9.9.9", "auto": True, "last": last}

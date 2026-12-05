@@ -122,9 +122,12 @@ def cmd_status(a) -> int:
             return fail(str(e), 2)
     name = Registry.load().resolve(folder)          # a broken registry raises ConfigError: main prints it, exit 1
     running = bool(name) and Store.exists(name) and srv.probe(Store.load(name).port)
+    latest = updates.read_cache().get("latest")         # the daily check's cache: no network here
     print(json.dumps({"schema": 1, "version": updates.installed(),
                       "launcher": harnesses.launcher_path(), "home": str(paths.home()),
-                      "project": {"path": str(folder), "store": name, "running": running}}))
+                      "project": {"path": str(folder), "store": name, "running": running},
+                      "update": {"latest": latest if isinstance(latest, str) else None,
+                                 "auto": updates.auto_update(), "last": updates.read_result() or None}}))
     return 0
 
 

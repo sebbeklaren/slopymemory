@@ -76,3 +76,49 @@ def test_the_cli_prints_the_output_exits_0_and_starts_nothing(tmp_home, tmp_path
                        capture_output=True, text=True, env=env, timeout=20)
     assert r.returncode == 0 and json.loads(r.stdout)["systemMessage"]
     assert sorted(p.name for p in tmp_home.iterdir()) == sorted(before + ["noticed"])
+
+
+_OK = "slopymemory updated itself 0.6.7 → 0.6.8. What changed: slopymem update --notes"
+
+
+def _updated():
+    from slopymemory import updates
+    updates.write_result({"from": "0.6.7", "to": "0.6.8", "outcome": "ok", "reason": None, "at": "t"})
+
+
+def test_a_folder_with_a_store_is_told_the_automatic_update_once(tmp_home, tmp_path):
+    repo = _linked(tmp_home, tmp_path)
+    _updated()
+    out = json.loads(session_notice.output(_stdin(repo)))
+    assert out == {"systemMessage": _OK,
+                   "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": _OK}}
+    assert session_notice.output(_stdin(repo)) == ""
+    assert not (tmp_home / "noticed").exists()
+
+
+def test_home_and_root_are_told_the_automatic_update_too(tmp_home, tmp_path):
+    tmp_home.mkdir()
+    for folder in (Path.home(), Path("/")):
+        _updated()
+        assert json.loads(session_notice.output(_stdin(folder)))["systemMessage"] == _OK
+    assert not (tmp_home / "noticed").exists()
+
+
+def test_a_folder_without_a_store_gets_the_update_and_the_no_store_line_as_one_message(tmp_home, tmp_path):
+    tmp_home.mkdir()
+    folder = tmp_path / "laptop"; folder.mkdir()
+    _updated()
+    out = json.loads(session_notice.output(_stdin(folder)))
+    assert out["systemMessage"] == (f"{_OK} slopymemory: no memory store for {folder.resolve()} — nothing is saved "
+                                    "here. Ask Claude to set one up, or ignore this folder.")
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert ctx.startswith(_OK) and ctx.endswith(no_store_notice(folder.resolve()))
+    assert session_notice.output(_stdin(folder)) == ""                    # both said once
+
+
+def test_a_folder_already_told_about_its_store_still_gets_the_update_line(tmp_home, tmp_path):
+    tmp_home.mkdir()
+    folder = tmp_path / "laptop"; folder.mkdir()
+    session_notice.output(_stdin(folder))
+    _updated()
+    assert json.loads(session_notice.output(_stdin(folder)))["systemMessage"] == _OK
