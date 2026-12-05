@@ -3,6 +3,24 @@
 What a user of slopymemory notices, newest first. A release that changes the code the store servers run says so:
 restart each running store with `slopymem stop <name>` and `slopymem start <name>`.
 
+## 0.6.8
+
+No store restart needed: the launcher, the installer and the command changed.
+
+- slopymemory now updates itself after a session ends, when no other session is open. It takes the newest release only,
+  and never a clone with local changes or its own commits. It adds nothing new to another program (no registration,
+  hook, offer or PATH link); anything like that waits for your next `slopymem update`. A release whose section starts
+  with `Manual update:` is never installed automatically.
+- An existing install is asked once, at its next `slopymem update`, whether to turn this on. A new install is asked
+  by the installer; `--no-auto-update` answers no. `slopymem update --auto-update on|off` changes it later, and
+  `--no-update-check` turns it off too (it needs the daily check).
+- Before a store's server first runs newer code, its database is dumped to
+  `~/.slopymemory/backups/<store>/<old-version>.dump` (the newest 2 are kept); a failed dump leaves that store
+  stopped, with the reason told. Restoring is in SETUP.md.
+- The result of an automatic update is told once to you (session start) and once to the agent; `slopymem doctor`,
+  `slopymem status --json` (new `update` field) and `~/.slopymemory/logs/update.log` show it. `slopymem update --notes`
+  shows what the last update changed.
+
 ## 0.6.7
 
 No store restart needed: the installer and the command changed.

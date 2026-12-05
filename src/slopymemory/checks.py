@@ -515,10 +515,11 @@ CHECKS: list[Check] = [
           "start Postgres (SETUP.md#postgres); held saves are written on the next tool call. A record in held-failed/ "
           "is kept with its error: fix the cause, then move the file back into held/", _held),
     Check("update", "`slopymem update` is suggested, or the version seems old",
-          "the installed version, whether the daily check is on, and the newest version it last saw — from "
-          "~/.slopymemory/install.toml and update-check.json, no network",
+          "the installed version, whether the daily check and automatic updates are on, the last automatic run, and the newest version "
+          "it last saw — from ~/.slopymemory/install.toml and update-check.json, no network",
           "slopymem update --check on; cat ~/.slopymemory/update-check.json",
-          "run `slopymem update`; without an install record: `git pull` in your clone, then `./install.sh`", _update),
+          "run `slopymem update` (`--auto-update off` stops the automatic ones; the log is ~/.slopymemory/logs/update.log, "
+          "see \"Automatic updates\" above); without an install record: `git pull` in your clone, then `./install.sh`", _update),
     Check("local-paths", "a leak of the author's machine into the package",
           "no file of the two installed packages (slopymemory and agent_memory) contains a home path (/home/<user>, /Users/<user>) "
           "or a private mailbox; a hit names the file and the shape",

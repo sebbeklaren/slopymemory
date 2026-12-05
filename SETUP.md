@@ -113,6 +113,25 @@ record never outlives the install.
 To undo it by hand instead: for Claude Code, remove `autoMemoryEnabled` from `~/.claude/settings.json` (or set it
 to `true`); for Codex, run `codex features enable memories`.
 
+## Automatic updates
+
+After a session ends, slopymemory can update itself. The install asks once (`install.sh --no-auto-update` answers no;
+later `slopymem update --auto-update on|off`). `--no-update-check` turns it off too: it needs the daily check to
+know a release is out.
+
+- **When:** after a launcher exits, only when no other session is open. The newest release tag only
+  (`v<x.y.z>`), fast-forward only. A clone with local changes or its own commits is left alone, and so is a release
+  whose CHANGELOG section starts with `Manual update:`; take that one yourself with `slopymem update`.
+- **What it never does:** add anything new to another program (no new harness registration, hook, offer line or
+  PATH link; new offers wait for a manual `slopymem update`). Nothing runs on a timer or as a daemon.
+- **Backups:** before a store's server first runs newer code, its database is dumped to
+  `~/.slopymemory/backups/<store>/<old-version>.dump` (the newest 2 are kept). A failed dump leaves that store
+  stopped, with the reason told.
+- **Told once:** the result is shown to you at the next session start and to the agent in its first tool reply. The
+  log is `~/.slopymemory/logs/update.log`; `slopymem update --notes` shows what the last update changed.
+- **Restore a backup:** `slopymem stop <name>`, then
+  `pg_restore --clean --if-exists -d <the store's DATABASE_URL> <file>`, then `slopymem start <name>`.
+
 ## unattended
 
 In an interactive session the harness asks once before it uses a memory tool. Run without a person there
@@ -137,6 +156,9 @@ set), then `slopymem` on `PATH`. Neither there means not installed.
 {"schema": 1, "version": "0.6.5", "launcher": "/…/.slopymemory/venv/bin/slopymem-mcp", "home": "/…/.slopymemory",
  "project": {"path": "/…/project", "store": "project", "running": false}}
 ```
+
+`update` (from 0.6.8) is `{"latest": <newest version the daily check saw, or null>, "auto": <automatic updates on>,
+"last": <the last automatic run's result, or null>}`, read from local files; a program can show "update available".
 
 `store` is `null` when the folder has no store yet: start the launcher and the agent is offered `memory_init`. The
 folder is matched exactly as the launcher matches it (a subfolder of a linked project gets that project's store).
@@ -330,7 +352,7 @@ ls ~/.slopymemory/stores/*/held ~/.slopymemory/stores/*/held-failed
 
 **Symptom:** `slopymem update` is suggested, or the version seems old
 
-**Verifies:** the installed version, whether the daily check is on, and the newest version it last saw — from ~/.slopymemory/install.toml and update-check.json, no network
+**Verifies:** the installed version, whether the daily check and automatic updates are on, the last automatic run, and the newest version it last saw — from ~/.slopymemory/install.toml and update-check.json, no network
 
 **See for yourself:**
 
@@ -338,7 +360,7 @@ ls ~/.slopymemory/stores/*/held ~/.slopymemory/stores/*/held-failed
 slopymem update --check on; cat ~/.slopymemory/update-check.json
 ```
 
-**Fix:** run `slopymem update`; without an install record: `git pull` in your clone, then `./install.sh`
+**Fix:** run `slopymem update` (`--auto-update off` stops the automatic ones; the log is ~/.slopymemory/logs/update.log, see "Automatic updates" above); without an install record: `git pull` in your clone, then `./install.sh`
 
 ## local-paths
 

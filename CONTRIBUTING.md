@@ -36,6 +36,9 @@ Only on the owner's word. Every step, in order:
 1. Bump the version in `pyproject.toml` and the `slopymemory` entry in `uv.lock`.
 2. Add `## X.Y.Z` at the top of `CHANGELOG.md`, with no date in the heading. Its first line says whether running
    stores need a restart (`slopymem stop <name>` then `slopymem start <name>`): yes when server code changed.
+   A release that must not be installed automatically (it needs a decision or a manual step from the user) starts
+   its section's first line with `Manual update:` and says why; the automatic update stops before it, and the user
+   takes it with `slopymem update`.
 3. Run the full suite: `.venv/bin/python -m pytest -q` (it includes the embedder tests CI skips).
    `tests/test_version.py` checks steps 1 and 2.
 4. Commit `X.Y.Z`, tag `vX.Y.Z` (annotated), push the branch and the tag.

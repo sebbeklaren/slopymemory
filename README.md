@@ -159,8 +159,11 @@ slopymem update
 
 It pulls the clone you installed from, shows what changed (from `CHANGELOG.md`), re-runs `./install.sh` with the
 options you installed with, and offers to restart each running store — a store you do not restart keeps the old code
-until `slopymem stop <name>` and `slopymem start <name>`. It refuses when the clone has local changes, and nothing ever
-updates on its own.
+until `slopymem stop <name>` and `slopymem start <name>`. It refuses when the clone has local changes.
+
+It also updates by itself after a session ends, when no other session is open, to the newest release only, with a
+database backup first; see SETUP.md ("Automatic updates") for what it never does, where the backups and the log are,
+and how to turn it off (`slopymem update --auto-update off`).
 
 At install you were asked whether to check once a day for a newer version. The check is `git ls-remote` against your
 clone's remote and sends nothing else; when a newer version is out, `slopymem doctor` says so and your agent is told

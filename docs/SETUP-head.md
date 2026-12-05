@@ -51,6 +51,10 @@ names and is never answered by `--yes`. `--yes` without `--data` is refused: the
 
 - **slopymem-mcp** — the launcher your harness starts in the project directory. It looks the directory up in
   the registry, starts that store's server if it is down, waits, and forwards your MCP calls to it.
+  A harness that starts it somewhere else (a sandbox folder of its own) names the project with
+  `slopymem-mcp --project /absolute/path/to/project`; that folder is then looked up instead, file anchors are
+  relative to it, and `memory_init` creates the store for it. A relative, missing or non-folder value is refused on
+  every call, never replaced by the start folder.
 - **a store** — one project's memory: a Postgres database and a state directory `~/.slopymemory/stores/<name>/`.
   The database is on the **system** Postgres (peer auth) or on the **embedded** one — a PostgreSQL 18 + pgvector
   cluster from the `embedded-postgres` wheel under `~/.slopymemory/pg`, started on demand before the store's server,
@@ -58,7 +62,9 @@ names and is never answered by `--yes`. `--yes` without `--data` is refused: the
   (`postgres = "system" | "embedded"`); `slopymem init --postgres …` chooses for a new store.
 - **the registry** — `~/.slopymemory/registry.toml`: directory prefix → store name. Longest prefix wins.
 - **the server** — one process per store, on `127.0.0.1:<port>` (`store.toml`), log at `~/.slopymemory/logs/<name>.log`.
-- **slopymem** — the command: `init`, `link`, `unlink`, `list`, `start`, `stop`, `doctor`, `scan-store`, `register`, `remove`;
+- **slopymem** — the command (`~/.slopymemory/venv/bin/slopymem`; the installer offers a link to it in `~/.local/bin`,
+  or `$XDG_BIN_HOME`, so that `slopymem` works by name — later `slopymem link-command`; it never edits a shell rc file
+  and never replaces a `slopymem` there that is not its own): `init`, `link`, `unlink`, `list`, `start`, `stop`, `doctor`, `scan-store`, `register`, `remove`;
   the installer's `install-postgres`, `install-model`; `uninstall`.
 - **the model** — `nomic-embed-text-v1.5` at ONE pinned revision (`AM_EMBED_REVISION`), and the code repository its
   classes come from (`nomic-bert-2048`) at its own pin (`AM_EMBED_CODE_REVISION`), both in `~/.cache/huggingface/hub`.
@@ -71,7 +77,12 @@ names and is never answered by `--yes`. `--yes` without `--data` is refused: the
 1. **Does this directory resolve to a store?** `slopymem list` — the directory must appear under a store. If not:
    the tools you see are only `memory_init`; run `slopymem init` (asks first) or `slopymem link <store>`. `init`
    refuses the home directory, `/`, and any directory above an already-linked project — start the harness IN the
-   project (a desktop app's non-project modes have no project directory; that is expected).
+   project (a desktop app's non-project modes have no project directory; that is expected). After `memory_init` the
+   memory tools appear in the same session in a harness that follows tool-list changes (Claude Code does, from 0.6.6);
+   one that does not shows them after a restart. In Claude Code, a session started in a folder without a store also
+   prints one line saying so, once per folder: the session-start hook `slopymem register` adds to
+   `~/.claude/settings.json` (it asks first; `slopymem uninstall` removes it; folders already told are listed in
+   `~/.slopymemory/noticed`).
 2. **Is the store's server up?** `slopymem list` shows `up`/`down`. Down: `slopymem start <store>`; then read
    `~/.slopymemory/logs/<store>.log` if it stays down.
 3. **Is the launcher registered in this harness?** Claude Code: `claude mcp list`; Codex: `codex mcp list` — it is
@@ -101,3 +112,82 @@ record never outlives the install.
 
 To undo it by hand instead: for Claude Code, remove `autoMemoryEnabled` from `~/.claude/settings.json` (or set it
 to `true`); for Codex, run `codex features enable memories`.
+
+## Automatic updates
+
+After a session ends, slopymemory can update itself. The install asks once (`install.sh --no-auto-update` answers no;
+later `slopymem update --auto-update on|off`). `--no-update-check` turns it off too: it needs the daily check to
+know a release is out.
+
+- **When:** after a launcher exits, only when no other session is open. The newest release tag only
+  (`v<x.y.z>`), fast-forward only. A clone with local changes or its own commits is left alone, and so is a release
+  whose CHANGELOG section starts with `Manual update:`; take that one yourself with `slopymem update`.
+- **What it never does:** add anything new to another program (no new harness registration, hook, offer line or
+  PATH link; new offers wait for a manual `slopymem update`). Nothing runs on a timer or as a daemon.
+- **Backups:** before a store's server first runs newer code, its database is dumped to
+  `~/.slopymemory/backups/<store>/<old-version>.dump` (the newest 2 are kept). A failed dump leaves that store
+  stopped, with the reason told.
+- **Told once:** the result is shown to you at the next session start and to the agent in its first tool reply. The
+  log is `~/.slopymemory/logs/update.log`; `slopymem update --notes` shows what the last update changed.
+- **Restore a backup:** `slopymem stop <name>`, then
+  `pg_restore --clean --if-exists -d <the store's DATABASE_URL> <file>`, then `slopymem start <name>`.
+
+## unattended
+
+In an interactive session the harness asks once before it uses a memory tool. Run without a person there
+(`claude -p`, `codex exec`, a script), nothing can answer, and the call is refused. Pre-approve the server:
+
+- Claude Code: `claude -p "..." --allowedTools mcp__slopymemory` (or the same rule under `permissions.allow` in
+  its settings).
+- Codex: `default_tools_approval_mode = "approve"` under `[mcp_servers.slopymemory]` in its `config.toml`.
+
+## integrating
+
+How a harness, an editor plugin or any other program offers slopymemory to its user. Everything here is read-only;
+nothing starts a server or changes a file. The JSON shapes carry `"schema": 1`; a field is only added within a schema,
+never renamed or removed.
+
+**Is it installed?** Look for `~/.slopymemory/venv/bin/slopymem` (or `$SLOPYMEM_HOME/venv/bin/slopymem` when that is
+set), then `slopymem` on `PATH`. Neither there means not installed.
+
+**Version, launcher, and the store for a folder:** `slopymem status --json --project /absolute/path/to/project`
+
+```
+{"schema": 1, "version": "0.6.5", "launcher": "/…/.slopymemory/venv/bin/slopymem-mcp", "home": "/…/.slopymemory",
+ "project": {"path": "/…/project", "store": "project", "running": false}}
+```
+
+`update` (from 0.6.8) is `{"latest": <newest version the daily check saw, or null>, "auto": <automatic updates on>,
+"last": <the last automatic run's result, or null>}`, read from local files; a program can show "update available".
+
+`store` is `null` when the folder has no store yet: start the launcher and the agent is offered `memory_init`. The
+folder is matched exactly as the launcher matches it (a subfolder of a linked project gets that project's store).
+`running` says whether the store's server is up now; the launcher starts it on first use either way. Without
+`--project` the current folder is used. A relative or missing `--project` exits 2 with the reason; a registry that
+does not read exits 1 with its message.
+
+**Starting the launcher:** `<launcher> --project /absolute/path/to/project` (from 0.6.3), for a harness that starts
+its MCP servers somewhere other than the project folder.
+
+**When the tools change:** in a folder without a store the launcher offers `memory_init` alone, and its instructions
+open with a notice that memory is off there. After `memory_init` it announces the new tool list: as
+`notifications/tools/list_changed` to a handshake-era client, and on a `subscriptions/listen` stream (filter
+`toolsListChanged`) to a client on the listen-era protocol (from 0.6.6). Refetch `tools/list` when it arrives.
+
+**Telling the user at session start:** `slopymem session-notice` reads a hook's JSON on stdin (`cwd`; the current
+folder when absent) and prints, for a folder with no store, one JSON object with `systemMessage` (a line for the user)
+and `hookSpecificOutput.additionalContext` (the notice for the agent); anywhere else, and for a folder already told,
+nothing. It exits 0 always and starts nothing. Claude Code runs it as a `SessionStart` hook; another harness can run it
+the same way.
+
+**What an install would do:** `./install.sh --plan --json` in a clone changes nothing and prints one object: `writes`
+(every folder it would write to), `postgres` (which one and where), `harnesses` (each detected harness: its
+`config` file, its `instructions_file`, its `session_hook_file` (or null), whether it is `registered`, and the exact `changes` — every command it would
+run, including a rename of an older registration, the line it would add or replace, and the session-start hook), `downloads` (what, and
+`bytes` when known; `bytes_complete` is false when a package index publishes no size), `update_check` (what the daily
+check sends, and the flag that turns it off), `command_link` (`path`, `target`, `state`: absent | present | stale | foreign | blocked, and `on_path`),
+`free_bytes_needed` and `free_bytes`, and `blockers` (why the install
+would stop). It writes nothing and runs no installer, but it may ask the package indexes for wheel sizes the lock does
+not carry. The same flags as the install
+(`--postgres`, `--no-harness`, `--no-update-check`) change the plan the same way. `./install.sh --yes` with those
+flags then runs it with nobody answering.
