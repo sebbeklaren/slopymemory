@@ -374,8 +374,9 @@ def _update() -> Finding:
         return Finding(True, f"slopymemory {v}; the install record {updates.install_file()} is unreadable — re-run "
                              "./install.sh in your clone to rewrite it — see SETUP.md#update")
     auto = f"; automatic updates {'on' if updates.auto_update() else 'off'}"
-    if last := updates.read_result():                   # a failed run is told here, not failed: the machine works
-        auto += f"; last: {last.get('outcome', '?')} {last.get('from', '?')}→{last.get('to', '?')}"
+    last = updates.read_result()                        # a failed run is told here, not failed: the machine works
+    if all(isinstance(last.get(k), str) for k in ("outcome", "from", "to")):
+        auto += f"; last: {last['outcome']} {last['from']}→{last['to']}"
     if not info.get("update_check"):
         return Finding(True, f"slopymemory {v}; the daily update check is off (slopymem update --check on){auto}")
     if not info.get("remote"):

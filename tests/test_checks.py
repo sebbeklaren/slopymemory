@@ -563,3 +563,17 @@ def test_update_check_names_the_automatic_setting_and_the_last_run(tmp_home, mon
                           "reason": "updated, but store a did not restart", "at": "t"})
     f = checks.by_id("update").run()
     assert f.ok and f.detail == "slopymemory 0.6.8 is the newest known; automatic updates on; last: failed 0.6.7→0.6.8"
+
+
+def test_update_check_prints_last_only_when_outcome_from_and_to_are_strings(tmp_home, monkeypatch):
+    import json, time
+    from slopymemory import updates
+    tmp_home.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(updates, "installed", lambda: "0.6.8")
+    updates.write_install(Path("/nonexistent"), [], True, "https://example.invalid/x.git")
+    updates.cache_file().write_text(json.dumps({"checked": time.time(), "latest": "0.6.8", "error": None}))
+    updates.set_auto(True)
+    for bad in ({"outcome": "ok"}, {"from": "0.6.7", "to": "0.6.8"}, {"outcome": "ok", "from": "0.6.7", "to": 3}):
+        updates.write_result(bad)
+        f = checks.by_id("update").run()
+        assert "last:" not in f.detail and "?" not in f.detail, f.detail
