@@ -3,6 +3,20 @@
 What a user of slopymemory notices, newest first. A release that changes the code the store servers run says so:
 restart each running store with `slopymem stop <name>` and `slopymem start <name>`.
 
+## 0.6.9
+
+No store restart needed: the command and the installer changed.
+
+- The session-start hook no longer fails on input that is not UTF-8, and says nothing about a store when the session's
+  folder is not an absolute path of a folder that exists.
+- `slopymem link-command` refuses, in one line, to link to a command that does not exist (for example when
+  `SLOPYMEM_PYTHON` names an interpreter with no `slopymem` beside it), instead of making a dangling link.
+- Asked to replace an older `slopymem` link, the question now says it replaces it and where the old link points.
+- `slopymem uninstall` also removes the marks that belong across an update only (the folders already told about a
+  missing store, a remembered no to the PATH link, the last automatic update's result), so a reinstall starts clean.
+  The stores stay.
+- `slopymem doctor` prints the last automatic update only when its outcome and both versions are known.
+
 ## 0.6.8
 
 No store restart needed: the launcher, the installer and the command changed.
