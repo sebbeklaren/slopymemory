@@ -785,3 +785,42 @@ def test_a_relative_config_variable_is_flagged(tmp_path, monkeypatch):
     assert any("CLAUDE_CONFIG_DIR" in w and "not an absolute path" in w for w in harnesses.config_warnings())
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     assert harnesses.config_warnings() == []
+
+
+# --- register --existing-only: the automatic update brings what is there up to date and adds nothing new -----------
+
+def test_existing_only_never_registers_an_unregistered_harness(tmp_path, tmp_home, monkeypatch, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path)); (tmp_path / ".claude").mkdir()
+    ran = _two_fake_harnesses(tmp_path, monkeypatch)
+    assert harnesses.register_detected(yes=True, print_summary=False, existing_only=True) == 0
+    out = capsys.readouterr().out
+    assert ran == [] and not (tmp_path / "a.md").exists() and not (tmp_path / "b.md").exists()
+    waiting = [l for l in out.splitlines() if l.startswith("offer waiting: ")]
+    assert len(waiting) == 2 and "A" in waiting[0] and "slopymem register a" in waiting[0]
+
+
+def test_existing_only_on_a_registered_harness_adds_no_offer_line_and_no_hook(tmp_path, monkeypatch, capsys):
+    f = _registration_flow(tmp_path, monkeypatch, registered=True)
+    settings = tmp_path / ".claude" / "settings.json"
+    assert harnesses.register("claude-code", yes=True, existing_only=True) == 0
+    assert not f.exists() and not settings.exists()                           # absent stays absent
+    waiting = [l for l in capsys.readouterr().out.splitlines() if l.startswith("offer waiting: ")]
+    assert len(waiting) == 2 and any(str(f) in l for l in waiting) and any(str(settings) in l for l in waiting)
+
+
+def test_existing_only_still_replaces_a_stale_offer_line_and_a_stale_hook(tmp_path, monkeypatch, capsys):
+    from slopymemory.harnesses import claude_hook
+    f = _registration_flow(tmp_path, monkeypatch, registered=True)
+    f.write_text(f"# slopymemory\n{OLDER_LINE}\n")
+    settings = tmp_path / ".claude" / "settings.json"
+    claude_hook.ensure(settings, claude_hook.command("/old/venv/bin/slopymem"))
+    assert harnesses.register("claude-code", yes=True, existing_only=True) == 0
+    assert f.read_text() == f"# slopymemory\n{harnesses.OFFER_LINE}\n"
+    assert claude_hook.state(settings, harnesses.hook_command()) == "present"
+    assert "offer waiting" not in capsys.readouterr().out
+
+
+def test_existing_only_still_renames_an_older_registration(tmp_path, monkeypatch):
+    ran = _migration(tmp_path, monkeypatch, OURS_AS_MEMORY)
+    assert harnesses.register("claude-code", yes=True, existing_only=True) == 0
+    assert ran == [claude_code.HARNESS.register_cmd("/x/slopymem-mcp"), ["claude", "mcp", "remove", "--scope", "user", "memory"]]

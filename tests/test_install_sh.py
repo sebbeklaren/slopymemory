@@ -22,6 +22,10 @@ esac
 FAKE_PY = '''#!/bin/sh
 # the preflight and the import check are `python -c …`: both succeed quietly here, logged with their arguments
 echo "fake python $*" >> "$FAKE_LOG"
+case "$*" in                          # the install record as read before record-install rewrites it ('' = no key)
+  *auto_update*) printf '%s\n' "${FAKE_AUTO:-}";;
+  *update_check*) printf '%s\n' "${FAKE_CHECK:-}";;
+esac
 exit 0
 '''
 FAKE_SLOPYMEM = '''#!/bin/sh
@@ -150,7 +154,7 @@ def test_ss_missing_refuses_before_step_1_fetches_nothing_and_names_iproute2(tmp
 def test_the_install_is_recorded_with_the_daily_check_on_by_default(fakes):
     rc, out, calls = fakes("--yes")
     assert rc == 0, out
-    assert f"record-install --source {ROOT} --flags= --update-check yes" in calls
+    assert f"record-install --source {ROOT} --flags= --update-check yes --auto-update yes" in calls   # --yes: on
 
 
 def test_no_update_check_and_the_install_flags_are_recorded(fakes):
@@ -194,3 +198,57 @@ def test_the_closing_line_never_names_someone_elses_slopymem(fakes, tmp_path):
 def test_a_failing_link_step_never_stops_the_install(fakes):
     rc, out, calls = fakes("--yes", extra_env={"FAKE_LINK_RC": "1"})
     assert rc == 0 and "doctor" in calls and out.rstrip().endswith("set up memory.")
+
+
+AUTO_Q = "Keep slopymemory up to date by itself? It updates after a session ends, backs your stores up first, and tells you what changed. [Y/n]"
+
+
+def test_the_automatic_update_question_is_asked_and_a_closed_stdin_answers_yes(fakes):
+    rc, out, calls = fakes()
+    assert AUTO_Q in out and "--update-check yes --auto-update yes" in calls
+
+
+def test_no_auto_update_records_no_and_asks_nothing(fakes):
+    rc, out, calls = fakes("--no-auto-update")
+    assert rc == 0, out
+    assert "Keep slopymemory up to date" not in out and "--auto-update no" in calls
+    assert "--flags= " in calls                                               # a setting, not a recorded flag
+
+
+def test_an_earlier_answer_stands(fakes):
+    rc, out, calls = fakes(extra_env={"FAKE_AUTO": "no", "FAKE_CHECK": "yes"})
+    assert "Keep slopymemory up to date" not in out and "--update-check yes --auto-update no" in calls
+
+
+def test_an_install_without_an_answer_is_asked_and_a_yes_turns_the_check_on(fakes):
+    rc, out, calls = fakes(extra_env={"FAKE_CHECK": "no"})                    # an older install that said no to the check
+    assert "Check once a day" not in out and AUTO_Q in out
+    assert "--update-check yes --auto-update yes" in calls
+
+
+def test_no_update_check_also_means_no_automatic_update(fakes):
+    rc, out, calls = fakes("--yes", "--no-update-check")
+    assert "--update-check no --auto-update no" in calls
+
+
+def test_auto_run_asks_nothing_adds_nothing_new_and_skips_the_summary_and_closing_lines(fakes):
+    rc, out, calls = fakes("--auto-run", extra_env={"FAKE_AUTO": "yes", "FAKE_CHECK": "yes"})
+    assert rc == 0, out
+    assert "[Y/n]" not in out and "--auto-update yes" in calls and "--auto-run" not in calls
+    assert "install-postgres --yes" in calls and "install-model --yes" in calls
+    assert "register --detected --no-summary --yes --existing-only" in calls
+    assert "link-command --installer --yes --existing-only" in calls
+    assert "fake slopymem doctor" in calls and "fake slopymem summary" not in calls
+    assert "The command is" not in out and "Done." not in out
+
+
+def test_auto_run_fails_when_the_doctor_finds_a_problem(fakes):
+    rc, out, _ = fakes("--auto-run", doctor_text=TWO_FAILS, extra_env={"FAKE_AUTO": "yes", "FAKE_CHECK": "yes"})
+    assert rc == 1 and "Installed, but" not in out
+    rc, out, _ = fakes("--auto-run", "--no-harness", doctor_text=HARNESS_FAIL, extra_env={"FAKE_AUTO": "yes"})
+    assert rc == 0, out                                                     # the expected FAIL of a --no-harness install
+
+
+def test_help_lists_the_automatic_update_flag():
+    out = subprocess.run(["bash", str(SCRIPT), "--help"], capture_output=True, text=True).stdout
+    assert "--no-auto-update" in out and "--auto-run" not in out             # the internal mode is not a user flag

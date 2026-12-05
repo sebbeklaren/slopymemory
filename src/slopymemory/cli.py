@@ -495,7 +495,10 @@ def cmd_record_install(a) -> int:
         remote = out.stdout.strip() if out.returncode == 0 else None
     except OSError:
         remote = None
-    updates.write_install(Path(a.source), a.flags.split() if a.flags else [], a.update_check == "yes", remote)
+    # an automatic update needs the daily check: install.sh already sends yes for both, this keeps the record true
+    auto = a.auto_update == "yes"
+    updates.write_install(Path(a.source), a.flags.split() if a.flags else [], auto or a.update_check == "yes", remote,
+                          auto_update=auto)
     return 0
 
 
@@ -599,8 +602,8 @@ def cmd_register(a) -> int:
     if a.detected:
         if a.harness is not None:
             return fail("give a harness name OR --detected, not both — see SETUP.md#harnesses")
-        return register_detected(a.yes, print_summary=not a.no_summary)
-    return register(a.harness, a.yes, print_summary=not a.no_summary)
+        return register_detected(a.yes, print_summary=not a.no_summary, existing_only=a.existing_only)
+    return register(a.harness, a.yes, print_summary=not a.no_summary, existing_only=a.existing_only)
 
 
 def cmd_link_command(a) -> int:
@@ -610,6 +613,10 @@ def cmd_link_command(a) -> int:
     b, target = cl.bin_dir(), paths.venv_python().parent / "slopymem"
     declined = paths.home() / "command-link-declined"     # a no given to the installer, remembered across updates
     state = cl.state(b, target)
+    if a.existing_only and state != "stale":         # the automatic update: only a link of ours is kept pointing right
+        if state == "absent" and not declined.exists():
+            print(f"offer waiting: put slopymem on your PATH, a link in {b} (slopymem link-command)")
+        return 0
     if state == "present":
         print(f"slopymem is already linked in {b}")
     elif state in ("foreign", "blocked"):
@@ -923,15 +930,18 @@ def build() -> argparse.ArgumentParser:
     s.set_defaults(fn=cmd_update)
     s = sub.add_parser("record-install")                                   # the installer's own step; not for users
     s.add_argument("--source", required=True); s.add_argument("--flags", default="")
-    s.add_argument("--update-check", choices=["yes", "no"], required=True); s.set_defaults(fn=cmd_record_install)
+    s.add_argument("--update-check", choices=["yes", "no"], required=True)
+    s.add_argument("--auto-update", choices=["yes", "no"], required=True); s.set_defaults(fn=cmd_record_install)
     s = sub.add_parser("scan-store", help="report memories that look like secrets (never deletes)"); s.add_argument("store"); s.set_defaults(fn=cmd_scan_store)
     s = sub.add_parser("register"); s.add_argument("harness", nargs="?"); s.add_argument("--detected", action="store_true", help="every harness found on this machine")
     s.add_argument("--yes", action="store_true")
     s.add_argument("--no-summary", action="store_true", help="suppress the first-run summary this prints when something changed")
+    s.add_argument("--existing-only", action="store_true", help=argparse.SUPPRESS)   # the automatic update: nothing new
     s.set_defaults(fn=cmd_register)
     s = sub.add_parser("link-command", help="put slopymem on your PATH: a link in ~/.local/bin (asks first)")
     s.add_argument("--yes", action="store_true")
     s.add_argument("--installer", action="store_true", help=argparse.SUPPRESS)   # install.sh: a remembered no wins
+    s.add_argument("--existing-only", action="store_true", help=argparse.SUPPRESS)   # the automatic update: no new link
     s.set_defaults(fn=cmd_link_command)
     s = sub.add_parser("summary", help="what slopymemory changed on this machine (read-only)"); s.set_defaults(fn=cmd_summary)
     s = sub.add_parser("harness-memory", help="switch a harness's own file memory off or back on (asked; reversible)")

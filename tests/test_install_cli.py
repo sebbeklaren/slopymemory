@@ -651,3 +651,45 @@ def test_a_no_at_install_time_is_remembered_and_an_explicit_run_asks_again(tmp_h
     assert code == 0 and (b / "slopymem").is_symlink()
     code, out = run(["link-command", "--installer"], stdin="")
     assert "already linked" in out
+
+
+# --- --existing-only: the automatic update's step 5 adds nothing new to another program ----------------------------
+
+def test_register_existing_only_registers_nothing_new_and_says_what_waits(tmp_home, tmp_path, monkeypatch):
+    ran = []
+    hs, instr = _fake_harnesses(tmp_path, monkeypatch, ran)
+    code, out = run(["register", "--detected", "--yes", "--no-summary", "--existing-only"])
+    assert code == 0 and ran == []                                              # A (unregistered) is left unregistered
+    assert "offer waiting: register slopymemory in A (slopymem register a)" in out
+
+
+def test_link_command_existing_only_with_no_link_makes_none_and_asks_nothing(tmp_home, tmp_path, monkeypatch):
+    b = _bin(tmp_path, monkeypatch)
+    code, out = run(["link-command", "--installer", "--existing-only"], stdin="y\n")
+    assert code == 0 and not (b / "slopymem").exists() and "?" not in out
+    assert "offer waiting: " in out
+    b.mkdir(); (b / "slopymem").write_text("theirs")                            # foreign: left, no question
+    code, out = run(["link-command", "--installer", "--existing-only", "--yes"])
+    assert code == 0 and (b / "slopymem").read_text() == "theirs"
+
+
+def test_link_command_existing_only_repoints_a_stale_link_of_ours(tmp_home, tmp_path, monkeypatch):
+    b = _bin(tmp_path, monkeypatch); b.mkdir()
+    (b / "slopymem").symlink_to(tmp_path / "old" / "venv" / "bin" / "slopymem")
+    code, out = run(["link-command", "--installer", "--existing-only", "--yes"])
+    assert code == 0 and os.readlink(b / "slopymem") == str(tmp_home / "venv" / "bin" / "slopymem")
+
+
+def test_record_install_records_the_automatic_update_answer(tmp_home, tmp_path):
+    from slopymemory import updates
+    tmp_home.mkdir(parents=True, exist_ok=True)
+    for ans, want in (("yes", True), ("no", False)):
+        assert cli.main(["record-install", "--source", str(tmp_path), "--update-check", "yes", "--auto-update", ans]) == 0
+        assert updates.read_install()["auto_update"] is want
+
+
+def test_record_install_with_automatic_updates_keeps_the_daily_check_on(tmp_home, tmp_path):
+    from slopymemory import updates
+    tmp_home.mkdir(parents=True, exist_ok=True)
+    assert cli.main(["record-install", "--source", str(tmp_path), "--update-check", "no", "--auto-update", "yes"]) == 0
+    assert updates.read_install()["update_check"] is True

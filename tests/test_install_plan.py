@@ -204,7 +204,7 @@ def test_a_failure_while_planning_is_reported_as_json_not_a_traceback(tmp_path, 
     def boom(*a, **k):
         raise PermissionError("RULES.md: permission denied")
     monkeypatch.setattr(install_plan, "plan", boom)
-    code = install_plan.main([str(tmp_path / "venv"), str(tmp_path), "1", "", ""])
+    code = install_plan.main([str(tmp_path / "venv"), str(tmp_path), "1", "", "", ""])
     out = json.loads(capsys.readouterr().out)
     assert code == 1 and out["schema"] == 1 and "permission denied" in out["blockers"][0]
 
@@ -248,3 +248,33 @@ def test_the_plan_names_the_command_link_and_its_folder(tmp_path, quiet, monkeyp
     assert p["command_link"] == {"path": str(b / "slopymem"), "target": str(tmp_path / "home" / "venv" / "bin" / "slopymem"),
                                  "state": "absent", "on_path": False}
     assert str(b) in p["writes"]
+
+
+def test_the_plan_says_whether_slopymemory_will_update_itself(tmp_path, quiet):
+    on = _plan(tmp_path, [])["auto_update"]                                     # no record: the question's default, yes
+    assert on == {"enabled": True, "note": "after a session ends: newest release tag, stores backed up first, nothing "
+                                           "new added to other programs. Off: --no-auto-update"}
+    assert _plan(tmp_path, [], auto_update=False)["auto_update"]["enabled"] is False
+    home = tmp_path / "home"; home.mkdir()
+    (home / "install.toml").write_text('source = "/x"\nauto_update = false\n')    # an earlier answer stands
+    assert _plan(tmp_path, [])["auto_update"]["enabled"] is False
+    (home / "install.toml").write_text('source = "/x"\n')                         # never asked yet: asked, default yes
+    assert _plan(tmp_path, [])["auto_update"]["enabled"] is True
+
+
+def test_main_takes_the_automatic_update_answer_as_its_sixth_argument(tmp_path, quiet, monkeypatch, capsys):
+    monkeypatch.setenv("SLOPYMEM_PLAN_OFFLINE", "1")
+    monkeypatch.setattr(install_plan, "_packages", lambda lock, cache: {"what": "packages", "bytes": 0})
+    for arg, want in (("no", False), ("yes", True), ("", True)):
+        assert install_plan.main([str(tmp_path / "venv"), str(tmp_path / "home"), "0", "", "", arg]) == 0
+        assert json.loads(capsys.readouterr().out)["auto_update"]["enabled"] is want
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the installer is Linux only")
+def test_install_sh_plan_passes_no_auto_update(tmp_path):
+    home = tmp_path / "h"; home.mkdir()
+    env = {**os.environ, "HOME": str(home), "SLOPYMEM_HOME": str(home / ".slopymemory"), "SLOPYMEM_PLAN_OFFLINE": "1"}
+    r = subprocess.run(["bash", "install.sh", "--plan", "--json", "--no-harness", "--no-auto-update"], cwd=ROOT, env=env,
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert json.loads(r.stdout)["auto_update"]["enabled"] is False

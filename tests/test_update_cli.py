@@ -111,7 +111,7 @@ def test_update_check_off_and_on(installed):
 def test_record_install_writes_the_record_with_the_clones_remote(tmp_home, tmp_path):
     tmp_home.mkdir(parents=True, exist_ok=True)
     remote, work = _clone_with_tags(tmp_path)
-    assert cli.main(["record-install", "--source", str(work), "--flags=--no-harness", "--update-check", "yes"]) == 0
+    assert cli.main(["record-install", "--source", str(work), "--flags=--no-harness", "--update-check", "yes", "--auto-update", "no"]) == 0
     info = updates.read_install()
     assert info["remote"] == str(remote) and info["flags"] == ["--no-harness"] and info["update_check"] is True
 
@@ -134,7 +134,7 @@ def test_update_with_a_record_missing_its_source_never_runs_git_where_it_stands(
 def test_record_install_without_git_records_no_remote(tmp_home, tmp_path, monkeypatch):
     tmp_home.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("PATH", "/nonexistent")
-    assert cli.main(["record-install", "--source", str(tmp_path), "--update-check", "yes"]) == 0
+    assert cli.main(["record-install", "--source", str(tmp_path), "--update-check", "yes", "--auto-update", "no"]) == 0
     assert "remote" not in updates.read_install()
 
 

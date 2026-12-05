@@ -155,9 +155,14 @@ def hook_command() -> str:
     return claude_hook.command(str(paths.venv_python().parent / "slopymem"))
 
 
-def _hook_step(h: "Harness", yes: bool, confirm) -> tuple[int, bool]:
+def _waiting(what: str, h: "Harness") -> None:
+    """--existing-only skipped a NEW change to another program: said on one line the automatic update can collect."""
+    print(f"offer waiting: {what} (slopymem register {h.id})")
+
+
+def _hook_step(h: "Harness", yes: bool, confirm, existing_only: bool = False) -> tuple[int, bool]:
     """Offer (and on a yes, add or update) the session-start hook. (rc, changed): rc 1 when the file cannot be read
-    or written; a declined hook is not a failure."""
+    or written; a declined hook is not a failure. existing_only: a hook of ours is updated, none is added."""
     from . import claude_hook
     if h.session_hook is None:
         return 0, False
@@ -166,6 +171,8 @@ def _hook_step(h: "Harness", yes: bool, confirm) -> tuple[int, bool]:
         state = claude_hook.state(f, cmd)
         if state == "present":
             return 0, False
+        if existing_only and state != "stale":
+            _waiting(f"the session-start hook in {f}", h); return 0, False
         if state == "unreadable":                      # never written; and never a failure — install.sh runs
             try:                                        # register under set -e, and the registration itself is done
                 claude_hook.ensure(f, cmd)              # raises the OSError that names the problem
@@ -228,10 +235,11 @@ def status() -> "Finding":
     return Finding(not bad, "; ".join(rows) or "no known harness detected")
 
 
-def _register_one(h: Harness, lp: str, yes: bool, confirm) -> tuple[int, bool]:
+def _register_one(h: Harness, lp: str, yes: bool, confirm, existing_only: bool = False) -> tuple[int, bool]:
     """Register (or bring up to date) ONE harness. Returns (rc, changed) for this harness alone — the
     caller aggregates across however many harnesses it is handling and decides, on its own, whether and
-    when to print the first-run summary."""
+    when to print the first-run summary. existing_only (the automatic update): an existing registration is brought
+    up to date — rename, a stale line or hook of ours — and nothing new is added to another program."""
     if not h.detect():
         print(f"{h.name}: not detected on this machine — to register by hand: {h.config_hint}")
         return 0, False
@@ -245,11 +253,13 @@ def _register_one(h: Harness, lp: str, yes: bool, confirm) -> tuple[int, bool]:
         print(f"{h.name}: already registered")
         step_rc, step_changed = 0, False
         if h.instructions_file:
-            step_rc, step_changed = _offer_line_step(h, yes, confirm, quiet_when_present=True)
-        hook_rc, hook_changed = _hook_step(h, yes, confirm)
+            step_rc, step_changed = _offer_line_step(h, yes, confirm, quiet_when_present=True, existing_only=existing_only)
+        hook_rc, hook_changed = _hook_step(h, yes, confirm, existing_only)
         return step_rc | hook_rc, renamed or step_changed or hook_changed
     if h.register_cmd is None:
         print(f"{h.name}: register by hand: {h.config_hint}"); return 0, False
+    if existing_only:
+        _waiting(f"register slopymemory in {h.name}", h); return 0, False
     cmd = h.register_cmd(lp)
     print(f"{h.name}: {' '.join(cmd)}")
     if not confirm("run it?", yes):
@@ -266,7 +276,7 @@ def _register_one(h: Harness, lp: str, yes: bool, confirm) -> tuple[int, bool]:
     return step_rc | hook_rc, True
 
 
-def register(harness_id: str | None, yes: bool, print_summary: bool = True) -> int:
+def register(harness_id: str | None, yes: bool, print_summary: bool = True, existing_only: bool = False) -> int:
     """Register one harness (harness_id) or every KNOWN one (harness_id is None). Prints the first-run
     summary once at the end, only when something changed — unless print_summary is False (used by
     register_detected() so IT can print a single summary across every harness it handles, instead of
@@ -279,7 +289,7 @@ def register(harness_id: str | None, yes: bool, print_summary: bool = True) -> i
     rc = 0
     changed = False
     for h in targets:
-        step_rc, step_changed = _register_one(h, lp, yes, confirm)
+        step_rc, step_changed = _register_one(h, lp, yes, confirm, existing_only)
         rc |= step_rc; changed |= step_changed
     if changed and print_summary:
         print("\n".join(summary()))
@@ -316,7 +326,8 @@ def _rename_step(h: Harness, lp: str, yes: bool, confirm) -> tuple[bool, bool]:
     return False, True
 
 
-def _offer_line_step(h: Harness, yes: bool, confirm, quiet_when_present: bool = False) -> tuple[int, bool]:
+def _offer_line_step(h: Harness, yes: bool, confirm, quiet_when_present: bool = False,
+                     existing_only: bool = False) -> tuple[int, bool]:
     """Offer (and on a yes, apply) the instruction line for one harness, naming the server as it is actually
     registered there (a user's own name when they chose one; SERVER_NAME when the config isn't readable yet).
     Returns (rc, changed): rc is 1 when the user declined an update that was needed or the file cannot be read or
@@ -331,6 +342,8 @@ def _offer_line_step(h: Harness, yes: bool, confirm, quiet_when_present: bool = 
             if not quiet_when_present:
                 print("offer line already present")
             return 0, False
+        if existing_only and state == "absent":
+            _waiting(f"the offer line in {f}", h); return 0, False
         verb = "update the offer line in" if state == "stale" else "append the offer line to"
         if not confirm(f"{verb} {f}?", yes):
             print(f"offer line left as it is in {f}"); return (1 if state == "stale" else 0), False
@@ -440,7 +453,7 @@ def summary() -> list[str]:
     return lines
 
 
-def register_detected(yes: bool, print_summary: bool = True) -> int:
+def register_detected(yes: bool, print_summary: bool = True, existing_only: bool = False) -> int:
     """The installer's step 5: register the launcher in every harness found on this machine, and say when there
     is none — a machine with no known harness is not a failure, it is told how to register later. Prints the
     first-run summary at most ONCE, after every harness has been handled, and only if any of them changed —
@@ -454,7 +467,7 @@ def register_detected(yes: bool, print_summary: bool = True) -> int:
     rc = 0
     changed = False
     for h in found:
-        step_rc, step_changed = _register_one(h, lp, yes, confirm)
+        step_rc, step_changed = _register_one(h, lp, yes, confirm, existing_only)
         rc |= step_rc; changed |= step_changed
     if changed and print_summary:
         print("\n".join(summary()))

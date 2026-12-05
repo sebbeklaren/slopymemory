@@ -113,8 +113,18 @@ def _harness_changes(h, launcher: str) -> list[str]:
     return changes
 
 
+def _recorded_auto(home: Path) -> bool:
+    """What the install will answer when no flag decides: an earlier answer in the record stands; a record without one
+    (or no record) is asked, and the question's default is yes."""
+    try:
+        v = tomllib.loads((home / "install.toml").read_text()).get("auto_update")
+    except (OSError, ValueError):
+        return True
+    return v if isinstance(v, bool) else True
+
+
 def plan(venv: Path, home: Path, *, harness: bool = True, postgres: str | None = None, update_check: bool = True,
-         known=None, lock: Path | None = None, cache="auto") -> dict:
+         auto_update: bool | None = None, known=None, lock: Path | None = None, cache="auto") -> dict:
     from agent_memory.config import settings          # standard library only: the pinned model revisions
     venv, home = Path(venv), Path(home)
     lock = Path(lock) if lock is not None else st.checkout_lock()
@@ -166,6 +176,9 @@ def plan(venv: Path, home: Path, *, harness: bool = True, postgres: str | None =
             "update_check": {"enabled": update_check,
                              "note": "once a day, `git ls-remote` against the remote of the clone it was installed from; "
                                      "nothing about you is sent. Off: --no-update-check"},
+            "auto_update": {"enabled": _recorded_auto(home) if auto_update is None else auto_update,
+                            "note": "after a session ends: newest release tag, stores backed up first, nothing new "
+                                    "added to other programs. Off: --no-auto-update"},
             "harnesses": [{"id": h.id, "name": h.name, "registered": h.registered(launcher), "config": h.config_hint,
                            "instructions_file": str(h.instructions_file()) if h.instructions_file else None,
                            "session_hook_file": str(h.session_hook()) if h.session_hook else None,
@@ -177,12 +190,13 @@ def plan(venv: Path, home: Path, *, harness: bool = True, postgres: str | None =
 
 
 def main(argv: list[str]) -> int:
-    """install.sh's entry: venv, home, harness (1/0), postgres ('' = default), update check ('no' = off). Prints one
-    JSON object either way: the plan, or a blocker naming what stopped the planning."""
-    venv, home, harness, pg, check = argv
+    """install.sh's entry: venv, home, harness (1/0), postgres ('' = default), update check ('no' = off), automatic
+    update ('yes' | 'no' | '' = the record's answer, else the question's yes). Prints one JSON object either way: the
+    plan, or a blocker naming what stopped the planning."""
+    venv, home, harness, pg, check, auto = argv
     try:
         out, code = plan(Path(venv), Path(home), harness=harness == "1", postgres=pg or None,
-                         update_check=check != "no"), 0
+                         update_check=check != "no", auto_update={"yes": True, "no": False}.get(auto)), 0
     except Exception as e:                       # a consent screen needs JSON, never a traceback
         out, code = {"schema": SCHEMA, "blockers": [f"the plan could not be made: {type(e).__name__}: {e}"]}, 1
     print(json.dumps(out))
