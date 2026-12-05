@@ -93,5 +93,8 @@ def remove(f: Path) -> bool:
         del data["hooks"][EVENT]
         if not data["hooks"]:
             del data["hooks"]
+    if not data and not f.is_symlink():          # nothing else in it: Claude Code reads a missing file the same way
+        f.unlink()
+        return True
     _write(f, data)
     return True

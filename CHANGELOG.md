@@ -3,6 +3,13 @@
 What a user of slopymemory notices, newest first. A release that changes the code the store servers run says so:
 restart each running store with `slopymem stop <name>` and `slopymem start <name>`.
 
+## 0.6.10
+
+No store restart needed: the command changed.
+
+- `slopymem uninstall` no longer leaves an empty `~/.claude/settings.json` behind
+  when the session-start hook was the only thing in it. A settings file that is a link (dotfiles) is kept.
+
 ## 0.6.9
 
 No store restart needed: the command and the installer changed.

@@ -89,3 +89,21 @@ def test_an_odd_hook_shape_reads_as_unreadable_not_a_crash(tmp_path):
         f.write_text(odd)
         assert claude_hook.state(f, CMD) in ("absent", "unreadable")
         assert claude_hook.remove(f) is False and f.read_text() == odd
+
+
+def test_removing_our_hook_from_a_file_that_held_nothing_else_removes_the_file(tmp_path):
+    """Left as `{}` it would be a file slopymemory made and the user never needed; Claude Code reads a missing
+    settings file the same as an empty one."""
+    f = tmp_path / "settings.json"
+    claude_hook.ensure(f, CMD)
+    assert claude_hook.remove(f) is True
+    assert not f.exists()
+
+
+def test_a_symlinked_settings_file_left_empty_is_kept_as_an_empty_object(tmp_path):
+    """A dotfiles-managed link is the user's: it is written through, never deleted."""
+    real = tmp_path / "dotfiles" / "settings.json"; real.parent.mkdir()
+    link = tmp_path / "settings.json"; link.symlink_to(real)
+    claude_hook.ensure(link, CMD)
+    assert claude_hook.remove(link) is True
+    assert link.is_symlink() and json.loads(real.read_text()) == {}
