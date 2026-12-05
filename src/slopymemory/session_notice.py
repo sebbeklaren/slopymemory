@@ -49,16 +49,19 @@ def output(stdin_text: str) -> str:
         return ""
     try:
         update = updates.untold("user")
+        told = updates.untold("agent") if update else None    # told here, so the first tool reply does not repeat it
     except Exception:
-        update = None
+        update = told = None
     no_store = _no_store(folder)
     user = [update] if update else []
-    agent = [update] if update else []
+    agent = [told] if told else []
     if no_store:
         user.append(f"slopymemory: no memory store for {folder} — nothing is saved here. "
                     "Ask Claude to set one up, or ignore this folder.")
         agent.append(no_store_notice(folder))
     if not user:
         return ""
-    return json.dumps({"systemMessage": " ".join(user),
-                       "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "\n\n".join(agent)}})
+    out = {"systemMessage": " ".join(user)}
+    if agent:                                             # an agent already told in a tool reply gets nothing new
+        out["hookSpecificOutput"] = {"hookEventName": "SessionStart", "additionalContext": "\n\n".join(agent)}
+    return json.dumps(out)

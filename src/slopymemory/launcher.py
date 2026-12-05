@@ -46,7 +46,9 @@ def fit_description(text: str) -> str:
     return text if len(text) <= DESCRIPTION_CAP else text[:DESCRIPTION_CAP - len(_CUT_MARK)] + _CUT_MARK
 
 
-UPDATE_WAIT_S = 60                  # how long a starting launcher waits for an automatic update to finish
+# How long a starting launcher waits for an automatic update to finish. The handshake waits on it, and harnesses
+# give an MCP server about 30 s to start (Claude Code): past that the session has no memory tools at all.
+UPDATE_WAIT_S = 20
 TEST_HOOKS = ("SLOPYMEM_FAKE_PG", "SLOPYMEM_CWD", "SLOPYMEM_SERVER_CMD")   # env-driven fakes the tests inject
 
 

@@ -882,9 +882,16 @@ async def test_the_run_waits_off_the_event_loop_says_a_timeout_and_spawns_after_
         order.append(("serve",))
     launcher.server.run = serve
     await launcher.run()
-    assert order == [("wait", 60, False), ("resolve",), ("serve",), ("spawn", os.getpid())]
+    assert order == [("wait", L.UPDATE_WAIT_S, False), ("resolve",), ("serve",), ("spawn", os.getpid())]
     err = capsys.readouterr().err
-    assert len([l for l in err.splitlines() if "update" in l and "60" in l]) == 1, err
+    assert len([l for l in err.splitlines() if "update" in l and f"{L.UPDATE_WAIT_S}s" in l]) == 1, err
+
+
+def test_the_update_wait_stays_under_a_harness_mcp_start_timeout():
+    """The handshake waits on it, and Claude Code gives an MCP server about 30 s to start: a longer wait loses the
+    session its memory tools for the whole session, worse than starting during the update."""
+    from slopymemory.launcher import UPDATE_WAIT_S
+    assert UPDATE_WAIT_S < 30
 
 
 @pytest.fixture(autouse=True)

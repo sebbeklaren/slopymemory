@@ -122,3 +122,22 @@ def test_a_folder_already_told_about_its_store_still_gets_the_update_line(tmp_ho
     session_notice.output(_stdin(folder))
     _updated()
     assert json.loads(session_notice.output(_stdin(folder)))["systemMessage"] == _OK
+
+
+def test_an_agent_told_by_the_hook_is_not_told_again_in_its_first_tool_reply(tmp_home, tmp_path):
+    from slopymemory import updates
+    repo = _linked(tmp_home, tmp_path)
+    _updated()
+    assert json.loads(session_notice.output(_stdin(repo)))["hookSpecificOutput"]["additionalContext"] == _OK
+    assert updates.notice() is None
+
+
+def test_an_agent_already_told_gets_only_the_users_line_from_the_hook(tmp_home, tmp_path):
+    from slopymemory import updates
+    folder = tmp_path / "laptop"; folder.mkdir()
+    tmp_home.mkdir()
+    _updated()
+    assert updates.untold("agent") == _OK                                 # told in a tool reply first
+    out = json.loads(session_notice.output(_stdin(folder)))
+    assert out["systemMessage"].startswith(_OK)
+    assert out["hookSpecificOutput"]["additionalContext"] == no_store_notice(folder.resolve())
