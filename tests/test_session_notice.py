@@ -141,3 +141,26 @@ def test_an_agent_already_told_gets_only_the_users_line_from_the_hook(tmp_home, 
     out = json.loads(session_notice.output(_stdin(folder)))
     assert out["systemMessage"].startswith(_OK)
     assert out["hookSpecificOutput"]["additionalContext"] == no_store_notice(folder.resolve())
+
+
+def test_odd_stdin_never_raises_and_a_non_absolute_or_missing_cwd_says_nothing_of_a_store(tmp_home, tmp_path, monkeypatch):
+    tmp_home.mkdir()
+    elsewhere = tmp_path / "elsewhere"; elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    for bad in (json.dumps({"cwd": "relative/dir"}), json.dumps({"cwd": str(tmp_path / "gone")})):
+        assert session_notice.output(bad) == "", bad
+    assert not (tmp_home / "noticed").exists()
+    for odd in (json.dumps({"cwd": ["x"]}), json.dumps({"cwd": 5}), "[1, 2]", "42", "null"):
+        session_notice.output(odd)                                        # no raise (these fall back to the current folder)
+    (tmp_home / "noticed").unlink(missing_ok=True)
+    _updated()
+    out = json.loads(session_notice.output(json.dumps({"cwd": "relative/dir"})))
+    assert out["systemMessage"] == _OK                                    # the once-told update line still prints
+
+
+def test_the_cli_survives_non_utf8_stdin_and_exits_0(tmp_home, tmp_path):
+    tmp_home.mkdir()
+    env = {**os.environ, "SLOPYMEM_HOME": str(tmp_home)}
+    r = subprocess.run([sys.executable, "-m", "slopymemory.cli", "session-notice"], input=b'{"cwd": "\xff\xfe"}',
+                       capture_output=True, env=env, timeout=20)
+    assert r.returncode == 0 and r.stdout == b"" and b"Traceback" not in r.stderr

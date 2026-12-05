@@ -134,7 +134,11 @@ def cmd_status(a) -> int:
 def cmd_session_notice(a) -> int:
     """A harness's session-start hook: see session_notice. Always exit 0 — a failing hook would cost every session."""
     from . import session_notice
-    print(session_notice.output(sys.stdin.read()), end="")
+    try:
+        text = sys.stdin.buffer.read().decode("utf-8", "replace")     # bytes that are not UTF-8 must not raise
+    except Exception:
+        text = ""
+    print(session_notice.output(text), end="")
     return 0
 
 

@@ -14,13 +14,17 @@ from .registry import Registry
 from .usage_rules import no_store_notice
 
 
-def _folder(stdin_text: str) -> Path:
-    """The session's folder from the hook's JSON (`cwd`), else the current folder."""
+def _folder(stdin_text: str) -> Path | None:
+    """The session's folder from the hook's JSON (`cwd`), else the current folder. None when `cwd` is a string that is
+    not an absolute path of a folder that exists: nothing is said about a store there."""
     try:
         cwd = json.loads(stdin_text).get("cwd")
     except (ValueError, AttributeError):
         cwd = None
-    return Path(cwd if isinstance(cwd, str) and cwd else os.getcwd()).resolve()
+    if isinstance(cwd, str) and cwd:
+        p = Path(cwd)
+        return p.resolve() if p.is_absolute() and p.is_dir() else None
+    return Path(os.getcwd()).resolve()
 
 
 def _no_store(folder: Path) -> bool:
@@ -52,7 +56,7 @@ def output(stdin_text: str) -> str:
         told = updates.untold("agent") if update else None    # told here, so the first tool reply does not repeat it
     except Exception:
         update = told = None
-    no_store = _no_store(folder)
+    no_store = folder is not None and _no_store(folder)
     user = [update] if update else []
     agent = [told] if told else []
     if no_store:
