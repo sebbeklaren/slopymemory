@@ -401,3 +401,27 @@ def test_auto_run_restarts_the_other_stores_when_one_will_not_and_says_which(aut
     r = updates.read_result()
     assert restarted == ["b"] and r["outcome"] == "failed" and "store a did not restart" in r["reason"]
     assert "the backup failed" in r["reason"]
+
+
+def _ago(hours):
+    import datetime as dt
+    return (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=hours)).isoformat()
+
+
+@pytest.mark.parametrize("outcome,to,hours,runs", [
+    ("blocked", "0.5.0", 100, False),          # the same release still needs a manual update
+    ("failed", "0.5.0", 1, False),             # failed within the day: not again yet
+    ("failed", "0.5.0", 25, True),             # a day has passed
+    ("blocked", "0.4.5", 1, True),             # a newer release than the blocked one
+])
+def test_auto_run_retries_a_failed_or_blocked_release_only_once_it_is_due(auto, outcome, to, hours, runs):
+    remote, work, calls, restarted, _ = auto
+    last = {"from": "0.4.0", "to": to, "outcome": outcome, "reason": "x", "at": _ago(hours),
+            "told_user": True, "told_agent": True}
+    updates.write_result(last)
+    before = _head(work)
+    assert cli.main(["update", "--auto-run"]) == 0
+    if runs:
+        assert updates.read_result()["outcome"] == "ok" and _head(work) != before
+    else:
+        assert updates.read_result() == last and _head(work) == before and calls == []

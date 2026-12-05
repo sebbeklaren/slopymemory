@@ -387,3 +387,31 @@ def test_spawn_auto_run_never_raises(home, tmp_path, monkeypatch):
     assert updates.spawn_auto_run(42, popen=_Popen(fail=FileNotFoundError("no slopymem"))) is False
     monkeypatch.setattr(updates, "newer", lambda: (_ for _ in ()).throw(ValueError("x")))
     assert updates.spawn_auto_run(42, popen=_Popen()) is False
+
+
+def _ago(hours):
+    from datetime import datetime, timedelta, timezone
+    return (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+
+
+def test_retry_is_not_due_for_a_blocked_release_or_a_failure_of_the_same_release_within_a_day(home):
+    assert updates.retry_due("0.6.8") is True                                  # no result yet
+    updates.write_result({"from": "0.6.7", "to": "0.6.8", "outcome": "blocked", "reason": "x", "at": _ago(100)})
+    assert updates.retry_due("0.6.8") is False                                 # a manual update is needed
+    assert updates.retry_due("0.6.9") is True                                  # an even newer release
+    updates.write_result({"from": "0.6.7", "to": "0.6.8", "outcome": "failed", "reason": "x", "at": _ago(1)})
+    assert updates.retry_due("0.6.8") is False
+    assert updates.retry_due("0.6.9") is True
+    updates.write_result({"from": "0.6.7", "to": "0.6.8", "outcome": "failed", "reason": "x", "at": _ago(25)})
+    assert updates.retry_due("0.6.8") is True
+    updates.write_result({"from": "0.6.7", "to": "0.6.8", "outcome": "ok", "reason": None, "at": _ago(1)})
+    assert updates.retry_due("0.6.8") is True
+
+
+def test_spawn_auto_run_starts_nothing_when_a_retry_is_not_due(home, tmp_path, monkeypatch):
+    monkeypatch.setattr(updates, "installed", lambda: "0.6.7")
+    updates.write_install(tmp_path, [], True, None, auto_update=True)
+    updates.cache_file().write_text(json.dumps({"checked": time.time(), "latest": "0.6.8", "error": None}))
+    updates.write_result({"from": "0.6.7", "to": "0.6.8", "outcome": "blocked", "reason": "x", "at": _ago(1)})
+    p = _Popen()
+    assert updates.spawn_auto_run(42, popen=p) is False and p.calls == []

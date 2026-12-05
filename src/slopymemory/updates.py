@@ -335,13 +335,31 @@ def notice() -> str | None:
     return f"slopymemory v{v} is available (installed v{installed()}) — tell the user: run `slopymem update`."
 
 
+def retry_due(latest: str) -> bool:
+    """Whether an automatic run for `latest` may go ahead after the last one. A release blocked for a manual update
+    waits for an even newer release; a failure of this release is retried once a day has passed. Without a readable
+    time a failure counts as due: retried, never stuck."""
+    r = read_result()
+    if r.get("to") != latest:
+        return True
+    if r.get("outcome") == "blocked":
+        return False
+    if r.get("outcome") == "failed":
+        try:
+            at = datetime.fromisoformat(r["at"])
+            return (datetime.now(timezone.utc) - at).total_seconds() >= DAY
+        except (KeyError, TypeError, ValueError):
+            return True
+    return True
+
+
 def spawn_auto_run(pid: int, popen=subprocess.Popen) -> bool:
     """At a launcher's start (and its exit, if a newer release appeared meanwhile): start `slopymem update --auto-run`
     detached (its own session, output appended to logs/update.log), only when automatic updates are on and a newer
     release is known. The run waits until no launcher is alive. True when started; never raises — a launcher must
     not fail on an optional step."""
     try:
-        if not auto_update() or not newer():
+        if not auto_update() or not (latest := newer()) or not retry_due(latest):
             return False
         log = paths.logs_dir() / "update.log"
         log.parent.mkdir(parents=True, exist_ok=True)

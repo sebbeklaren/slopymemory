@@ -428,6 +428,8 @@ def cmd_auto_run(a) -> int:
                 time.sleep(AUTO_POLL_S)
             if not updates.auto_update() or not (latest := updates.newer()):     # changed while it waited
                 return 0
+            if not updates.retry_due(latest):         # blocked, or failed within the day: the user was told once
+                return 0
             old = updates.installed()
             paths.logs_dir().mkdir(parents=True, exist_ok=True)
             with open(paths.logs_dir() / "update.log", "a") as log:
