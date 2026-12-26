@@ -408,24 +408,54 @@ def test_replace_durably_puts_the_new_content_in_place_and_leaves_no_temporary_f
     assert path.read_text(encoding="utf-8") == "new" and not tmp.exists()
 
 
+def text_file_hits(source: str) -> list[int]:
+    """The lines that open a text file without saying how: `encoding=` always, `newline=` too when writing."""
+    hits = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call):
+            continue
+        name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", None)
+        if name not in ("read_text", "write_text", "open", "fdopen"):
+            continue
+        keywords = {k.arg: k.value for k in node.keywords}
+        write = name == "write_text"
+        if name in ("open", "fdopen"):
+            receiver = getattr(getattr(node.func, "value", None), "id", None)
+            if receiver == "os" and name == "open":
+                continue                                  # a descriptor, not a text file
+            # `path.open(mode)`; `open(file, mode)`, `io.open(file, mode)` and `os.fdopen(fd, mode)`
+            at = 0 if isinstance(node.func, ast.Attribute) and name == "open" and receiver != "io" else 1
+            mode = node.args[at] if len(node.args) > at else keywords.get("mode")
+            text = mode.value if isinstance(mode, ast.Constant) else None
+            if text is not None and "b" in text:
+                continue
+            write = mode is not None and (text is None or any(c in text for c in "wax+"))    # unknown: may write
+        if "encoding" not in keywords or (write and "newline" not in keywords):
+            hits.append(node.lineno)
+    return hits
+
+
+@pytest.mark.parametrize("line", [
+    "f.read_text()", "open(f)", "path.open()", 'path.open("a")', 'io.open(f, "w")',
+    'f.write_text(t, encoding="utf-8")', 'open(f, "w", encoding="utf-8")', 'open(f, mode="r+", encoding="utf-8")',
+    'os.fdopen(fd, "w", encoding="utf-8")', 'path.open("a", encoding="utf-8")', 'path.open(mode="x", encoding="utf-8")',
+    'open(f, how, encoding="utf-8")'])
+def test_the_text_file_guard_sees_a_planted_spelling(line):
+    assert text_file_hits(line) == [1]
+
+
+@pytest.mark.parametrize("line", [
+    "os.open(p, os.O_RDONLY)", 'open(f, "rb")', 'path.open("ab")', 'os.fdopen(fd, "wb")', 'io.open(f, "rb")',
+    'open(f, encoding="utf-8")', 'path.open(encoding="utf-8")', 'f.read_text(encoding="utf-8")',
+    'f.write_text(t, encoding="utf-8", newline="\\n")', 'path.open("a", encoding="utf-8", newline="")'])
+def test_the_text_file_guard_passes_what_is_said_in_full(line):
+    assert text_file_hits(line) == []
+
+
 def test_every_text_file_is_read_and_written_as_utf8():
     """Without `encoding=` Python takes the machine's code page: on Windows a CLAUDE.md with a non-ASCII letter is
-    read wrong and written back wrong."""
+    read wrong and written back wrong. Without `newline=` a write turns every line end into CRLF there."""
     src = Path(__file__).resolve().parents[1] / "src"
-    hits = []
-    for f in sorted(src.rglob("*.py")):
-        for node in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
-            if not isinstance(node, ast.Call):
-                continue
-            name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", None)
-            if name not in ("read_text", "write_text", "open", "fdopen"):
-                continue
-            if name in ("open", "fdopen"):
-                if isinstance(node.func, ast.Attribute) and name == "open":
-                    continue                                  # os.open, zipfile.open: not text files
-                mode = node.args[1] if len(node.args) > 1 else next((k.value for k in node.keywords if k.arg == "mode"), None)
-                if isinstance(mode, ast.Constant) and "b" in mode.value:
-                    continue
-            if not any(k.arg == "encoding" for k in node.keywords):
-                hits.append(f"{f.relative_to(src)}:{node.lineno}")
+    hits = [f"{f.relative_to(src)}:{line}" for f in sorted(src.rglob("*.py"))
+            for line in text_file_hits(f.read_text(encoding="utf-8"))]
     assert not hits, "\n".join(hits)

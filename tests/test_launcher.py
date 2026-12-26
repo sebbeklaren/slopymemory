@@ -40,7 +40,7 @@ async def test_bridges_to_the_stores_server_starting_it_on_demand(tmp_home, tmp_
         hook_lines = [l for l in errlog.read_text().splitlines() if "TEST HOOK active" in l]
         assert len(hook_lines) == 1 and "SLOPYMEM_CWD" in hook_lines[0] and "SLOPYMEM_SERVER_CMD" in hook_lines[0]
         assert "SLOPYMEM_FAKE_PG" not in hook_lines[0]
-        assert_outlives_the_session(server.probe(free_port), "the server outlives the session")
+        assert_outlives_the_session(server.probe(free_port), Store.load("repo").log_file())
     finally:
         server.stop(Store.load("repo"))
 
@@ -378,7 +378,7 @@ async def test_a_server_crashed_under_the_session_is_restarted_and_reconnected_o
                     assert not res.is_error, res.content[0].text
                     assert res.content[0].text == "pong:two"
         assert len(_reconnect_lines(errlog)) == 1, errlog.read_text()
-        assert_outlives_the_session(server.probe(store.port), "the reconnect started the server again")
+        assert_outlives_the_session(server.probe(store.port), store.log_file())     # the reconnect started it again
     finally:
         server.stop(store)
 

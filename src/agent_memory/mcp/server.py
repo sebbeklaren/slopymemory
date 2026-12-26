@@ -173,7 +173,7 @@ def _log(record: dict) -> None:
     line = json.dumps(record) + "\n"
     path = Path(settings.mcp_invocation_log)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with _log_lock, path.open("a") as f:
+    with _log_lock, path.open("a", encoding="utf-8", newline="\n") as f:
         f.write(line)
 
 

@@ -40,7 +40,7 @@ def _write_durably(path: Path, data: dict) -> None:
     power loss, and a crash part-way leaves only a `.tmp` that no reader treats as a record."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
         f.write(json.dumps(data, ensure_ascii=False))
         f.flush()
         os.fsync(f.fileno())

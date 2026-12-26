@@ -26,11 +26,18 @@ def task_gap(reason: str):
     return pytest.mark.xfail(WINDOWS, reason=reason, strict=True)
 
 
-def assert_outlives_the_session(running: bool, message: str) -> None:
-    """A store server must outlive the session that started it. Under the MCP SDK's Windows client it does not: the
-    client ends its job object's members, the server among them, although its start accepted the job breakaway.
-    Whether a real harness does the same is measured later in the plan (a Scheduled Task starts the servers if so).
-    Call it last: on Windows a failure here reports the test as xfailed, the assertions before it having passed."""
-    if WINDOWS and not running:
-        pytest.xfail(f"the MCP SDK client's job object ends the store server with the session: {message}")
-    assert running, message
+def assert_outlives_the_session(running: bool, log) -> None:
+    """A store server must outlive the session that started it. Under the MCP SDK's Windows client it does not,
+    likely because the client's job object ends it although its start accepted the job breakaway. Whether a real
+    harness does the same is measured later in the plan (a Scheduled Task starts the servers if so).
+    Call it last: on Windows a server gone without a word in its `log` reports the test as xfailed, the assertions
+    before it having passed; a server that crashed fails it."""
+    if running:
+        return
+    message = "the server did not outlive the session"
+    text = log.read_text(encoding="utf-8", errors="replace")
+    crashed = any(sign in text for sign in ("Traceback (most recent call last)", "Fatal Python error",
+                                            "Windows fatal exception"))
+    if WINDOWS and not crashed:
+        pytest.xfail(message)
+    raise AssertionError(f"{message}; its log ends: {text[-2000:]}")
