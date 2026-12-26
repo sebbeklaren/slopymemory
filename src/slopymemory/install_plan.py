@@ -23,7 +23,7 @@ SCHEMA = 1
 
 
 def _version() -> str:
-    return tomllib.loads((Path(__file__).resolve().parents[2] / "pyproject.toml").read_text())["project"]["version"]
+    return tomllib.loads((Path(__file__).resolve().parents[2] / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
 
 
 def _env_dir(var: str, xdg: str, default: Path, *rest: str) -> Path:
@@ -104,7 +104,7 @@ def _harness_changes(h, launcher: str) -> list[str]:
             changes.append(f"add one line to {f}")
     if h.session_hook is not None:                                                    # _hook_step
         from .harnesses import claude_hook
-        hf, cmd = h.session_hook(), claude_hook.command(str(Path(launcher).parent / "slopymem"))
+        hf, cmd = h.session_hook(), claude_hook.command(str(Path(launcher).parent / platform_ops.exe("slopymem")))
         state = claude_hook.state(hf, cmd)
         if state == "unreadable":
             changes.append(f"none to {hf}: it does not parse, so the SessionStart hook would not be added (register says why)")
@@ -118,7 +118,7 @@ def _recorded_auto(home: Path) -> bool:
     """What the install will answer when no flag decides: an earlier answer in the record stands; a record without one
     (or no record) is asked, and the question's default is yes."""
     try:
-        v = tomllib.loads((home / "install.toml").read_text()).get("auto_update")
+        v = tomllib.loads((home / "install.toml").read_text(encoding="utf-8")).get("auto_update")
     except (OSError, ValueError):
         return True
     return v if isinstance(v, bool) else True

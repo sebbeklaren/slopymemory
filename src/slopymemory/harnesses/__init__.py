@@ -34,7 +34,7 @@ def offer_line_state(f: Path, line: str) -> str:
     """'present' (this exact line is there), 'stale' (a line with the same prefix but other text), 'absent'."""
     if not f.exists():
         return "absent"
-    for existing in f.read_text().splitlines():
+    for existing in f.read_text(encoding="utf-8").splitlines():
         if existing.strip().startswith(OUR_PREFIXES):
             return "present" if existing.strip() == line else "stale"
     return "absent"
@@ -52,7 +52,7 @@ def ensure_offer_line(f: Path, line: str) -> str:
         # and leave the repo copy on the old line. The target keeps its mode, exactly, through the write.
         target = f.resolve()
         mode = target.stat().st_mode & 0o7777
-        lines = target.read_text().split("\n")
+        lines = target.read_text(encoding="utf-8").split("\n")
         for i, existing in enumerate(lines):
             if existing.strip().startswith(OUR_PREFIXES):
                 lines[i] = line
@@ -60,7 +60,7 @@ def ensure_offer_line(f: Path, line: str) -> str:
         paths.write_atomic_with_mode(target, "\n".join(lines), mode)
         return "replaced"
     f.parent.mkdir(parents=True, exist_ok=True)
-    with open(f, "a") as fh:
+    with open(f, "a", encoding="utf-8", newline="\n") as fh:
         fh.write(f"\n# slopymemory\n{line}\n")
     return "appended"
 
@@ -73,7 +73,7 @@ def remove_offer_line(f: Path) -> bool:
         return False
     target = f.resolve()
     mode = target.stat().st_mode & 0o7777
-    lines = target.read_text().split("\n")
+    lines = target.read_text(encoding="utf-8").split("\n")
     for i, existing in enumerate(lines):
         if existing.strip().startswith(OUR_PREFIXES):
             start = i
@@ -93,7 +93,7 @@ def read_config(path: Path, parse: Callable[[str], dict]) -> dict | None:
     if not path.exists():
         return None
     try:
-        return parse(path.read_text())
+        return parse(path.read_text(encoding="utf-8"))
     except Exception as e:
         print(f"{path}: unreadable ({e}) — see SETUP.md#harnesses", file=sys.stderr)
         return None

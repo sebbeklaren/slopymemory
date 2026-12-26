@@ -297,7 +297,7 @@ def _secrets() -> Finding:
             continue
         first, refused, kinds = None, [], Counter()
         try:
-            with open(f, errors="ignore") as log:
+            with open(f, errors="ignore", encoding="utf-8") as log:
                 for line in log:
                     try:
                         r = json.loads(line)
@@ -324,7 +324,7 @@ def _held_state(d: Path) -> tuple[list[Path], list[Path], dict]:
     held = sorted((d / "held").glob("*.json")) if (d / "held").exists() else []
     failed = sorted((d / "held-failed").glob("*.json")) if (d / "held-failed").exists() else []
     try:
-        status = json.loads((d / "db-status.json").read_text())
+        status = json.loads((d / "db-status.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         status = {}
     return held, failed, status if isinstance(status, dict) else {}
@@ -332,7 +332,7 @@ def _held_state(d: Path) -> tuple[list[Path], list[Path], dict]:
 
 def _failed_error(p: Path) -> str:
     try:
-        return str(json.loads(p.read_text()).get("error", "?"))
+        return str(json.loads(p.read_text(encoding="utf-8")).get("error", "?"))
     except (OSError, ValueError, AttributeError):
         return "unreadable record"
 
@@ -423,7 +423,7 @@ def _report_lines() -> list[str]:
         lines += [f"  failed: {_failed_error(p)}" for p in failed]
         log = st.log_file()
         if log.exists():
-            errs = [line.rstrip() for line in log.read_text(errors="replace").splitlines()
+            errs = [line.rstrip() for line in log.read_text(errors="replace", encoding="utf-8").splitlines()
                     if re.search(r"error|exception|traceback", line, re.I)][-40:]
             lines += [f"  log: {line}" for line in errs]
     return lines
@@ -459,7 +459,7 @@ def _local_paths(roots: list[Path] | None = None) -> Finding:
     hits = []
     for root in roots:
         for f in sorted(root.rglob("*.py")):
-            text = f.read_text(errors="ignore")
+            text = f.read_text(errors="ignore", encoding="utf-8")
             for what, rx in _LOCAL_SHAPES:
                 if m := rx.search(text):
                     hits.append(f"{f}: {what} ({m.group(0)})")

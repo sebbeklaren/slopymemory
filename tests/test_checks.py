@@ -1,8 +1,9 @@
+import pytest
 import re
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
-from slopymemory import checks
+from slopymemory import checks, platform_ops
 from slopymemory.store import Store
 
 
@@ -112,6 +113,7 @@ def test_registry_check_fails_on_a_malformed_store_or_registry_file(tmp_home):
     assert f.ok is False and "registry.toml" in f.detail
 
 
+@pytest.mark.linux_only                        # ss
 def test_servers_check_fails_when_ss_is_missing(tmp_home, tmp_path, monkeypatch):
     Store(name="a", dialect="coding", port=8780, database="a_db", postgres="system").save()
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
@@ -379,7 +381,7 @@ def test_loader_refusal_is_the_embedders_own_resolution_of_both_pins(tmp_path, m
 
 
 def test_python_check_says_which_home_is_in_use_and_why(tmp_home, monkeypatch):
-    (tmp_home / "venv" / "bin").mkdir(parents=True); (tmp_home / "venv" / "bin" / "python").write_text("")
+    py = platform_ops.venv_program(tmp_home / "venv", "python"); py.parent.mkdir(parents=True); py.write_text("")
     f = checks.by_id("python").run()
     assert f.ok and f"home {tmp_home}" in f.detail and "SLOPYMEM_HOME" in f.detail
     monkeypatch.delenv("SLOPYMEM_HOME"); monkeypatch.setattr(sys, "prefix", str(tmp_home / "venv"))

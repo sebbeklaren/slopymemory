@@ -1,4 +1,4 @@
-import asyncio, os, sys
+import asyncio, os, shlex, sys
 from pathlib import Path
 import pytest
 import mcp.types as types
@@ -7,13 +7,14 @@ from mcp.client.stdio import stdio_client
 from slopymemory.registry import Registry
 from slopymemory.store import Store
 from slopymemory import server
+from portable import task_gap
 
 FAKE = str(Path(__file__).parent / "fake_mcp_server.py")
 
 
 def launcher_params(cwd: Path, tmp_home: Path, **extra_env) -> StdioServerParameters:
     env = {**os.environ, "SLOPYMEM_HOME": str(tmp_home), "SLOPYMEM_CWD": str(cwd),
-           "SLOPYMEM_SERVER_CMD": f"{sys.executable} {FAKE}", **extra_env}
+           "SLOPYMEM_SERVER_CMD": shlex.join([sys.executable, FAKE]), **extra_env}
     return StdioServerParameters(command=sys.executable, args=["-m", "slopymemory.launcher"], env=env)
 
 
@@ -697,7 +698,7 @@ async def test_a_store_restarted_onto_new_code_takes_files_without_another_resta
 
 def project_params(project: str, start: Path, tmp_home: Path, **extra_env) -> StdioServerParameters:
     env = {k: v for k, v in os.environ.items() if k != "SLOPYMEM_CWD"}
-    env.update({"SLOPYMEM_HOME": str(tmp_home), "SLOPYMEM_SERVER_CMD": f"{sys.executable} {FAKE}", **extra_env})
+    env.update({"SLOPYMEM_HOME": str(tmp_home), "SLOPYMEM_SERVER_CMD": shlex.join([sys.executable, FAKE]), **extra_env})
     return StdioServerParameters(command=sys.executable, args=["-m", "slopymemory.launcher", "--project", project],
                                  env=env, cwd=str(start))
 
@@ -805,6 +806,7 @@ async def _one_session(folder: Path, tmp_home: Path) -> None:
             await s.initialize()
 
 
+@task_gap("automatic updates on Windows are a later plan; the fake slopymem here is a shell script")
 async def test_a_session_starts_one_automatic_run_only_when_it_is_on_and_a_newer_release_is_known(tmp_home,
                                                                                                     tmp_path):
     import json, time
@@ -891,6 +893,7 @@ async def test_the_run_waits_off_the_event_loop_says_a_timeout_and_spawns_at_sta
 
 
 
+@task_gap("automatic updates on Windows are a later plan; the fake slopymem here is a shell script")
 def test_a_harness_that_signals_its_server_at_session_end_still_got_its_one_automatic_run(tmp_home, tmp_path):
     """Claude Code ends a session with SIGINT, SIGTERM 0.1 s later, then a kill: nothing at exit is reached."""
     import json, signal, subprocess, time

@@ -40,7 +40,7 @@ def installed() -> str:
 
 def read_install() -> dict | None:
     try:
-        return tomllib.loads(install_file().read_text())
+        return tomllib.loads(install_file().read_text(encoding="utf-8"))
     except (OSError, ValueError):             # TOMLDecodeError and UnicodeDecodeError are both ValueErrors
         return None
 
@@ -109,7 +109,7 @@ def write_result(d: dict) -> None:
 
 def read_result() -> dict:
     try:
-        r = json.loads(result_file().read_text())
+        r = json.loads(result_file().read_text(encoding="utf-8"))
         return r if isinstance(r, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -225,7 +225,7 @@ def latest_of(tags: list[str]) -> str | None:
 
 def read_cache() -> dict:
     try:
-        c = json.loads(cache_file().read_text())
+        c = json.loads(cache_file().read_text(encoding="utf-8"))
         return c if isinstance(c, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -281,7 +281,7 @@ def _write_cache(cache: dict) -> None:
             pass
     fd, tmp = tempfile.mkstemp(dir=f.parent, prefix=f.name + ".")
     try:
-        with os.fdopen(fd, "w") as out:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as out:
             out.write(json.dumps(cache))
         os.replace(tmp, f)
     except BaseException:
@@ -339,7 +339,7 @@ def spawn_auto_run(pid: int, popen=subprocess.Popen) -> bool:
             return False
         log = paths.logs_dir() / "update.log"
         log.parent.mkdir(parents=True, exist_ok=True)
-        with open(log, "a") as out:                    # the child keeps its own copy of the descriptor
+        with open(log, "a", encoding="utf-8", newline="\n") as out:                    # the child keeps its own copy of the descriptor
             platform_ops.popen_detached(
                 [str(paths.venv_python().parent / platform_ops.exe("slopymem")), "update", "--auto-run",
                  "--after-pid", str(pid)],

@@ -25,7 +25,7 @@ class Registry:
         if not f.exists():
             return cls()
         try:
-            data = tomllib.loads(f.read_text())
+            data = tomllib.loads(f.read_text(encoding="utf-8"))
             return cls([Link(Path(l["path"]), l["store"]) for l in data.get("link", [])])
         except tomllib.TOMLDecodeError as e:
             raise ConfigError(f"{f}: not valid TOML: {e} — see SETUP.md#registry") from e

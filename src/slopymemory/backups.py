@@ -8,7 +8,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from . import paths, updates
+from . import paths, platform_ops, updates
 from .store import Store
 
 KEEP = 2
@@ -25,7 +25,7 @@ def _file(store: Store) -> Path:
 
 def recorded(store: Store) -> str | None:
     try:
-        return _file(store).read_text().strip()
+        return _file(store).read_text(encoding="utf-8").strip()
     except OSError:
         return None
 
@@ -48,13 +48,13 @@ def _binary(store: Store) -> str:
         from . import embedded_pg           # here: embedded_pg imports provision, which imports store
         if embedded_pg.BIN is None:
             raise BackupFailed("the embedded Postgres binaries are not installed")
-        return str(Path(embedded_pg.BIN) / "pg_dump")
+        return str(Path(embedded_pg.BIN) / platform_ops.exe("pg_dump"))
     # pg_dump refuses a server newer than itself, and PATH's is the distro wrapper's default major: the highest installed wins
     root = Path(os.environ.get("SLOPYMEM_PG_ROOT") or PG_ROOT)     # the env names another tree for tests: launcher subprocesses cannot be patched
-    majors = sorted((int(d.name) for d in root.glob("*") if d.name.isdigit() and (d / "bin" / "pg_dump").exists()),
+    majors = sorted((int(d.name) for d in root.glob("*") if d.name.isdigit() and (d / "bin" / platform_ops.exe("pg_dump")).exists()),
                     reverse=True) if root.is_dir() else []
     if majors:
-        return str(root / str(majors[0]) / "bin" / "pg_dump")
+        return str(root / str(majors[0]) / "bin" / platform_ops.exe("pg_dump"))
     found = shutil.which("pg_dump")
     if found is None:
         raise BackupFailed("pg_dump not found on PATH")

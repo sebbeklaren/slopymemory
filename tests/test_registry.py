@@ -1,6 +1,7 @@
 from pathlib import Path
 import pytest
 from slopymemory.registry import Registry
+from portable import WINDOWS
 
 
 def test_empty_when_no_file(tmp_home):
@@ -41,7 +42,7 @@ def test_save_writes_toml_under_home(tmp_home, tmp_path):
     r2 = Registry.load()
     assert r2 == r
     # Test escaping: special characters in paths round-trip correctly
-    weird_dir = tmp_path / 'we"ird\\quote'
+    weird_dir = tmp_path / ("we ird 'quote'" if WINDOWS else 'we"ird\\quote')    # Windows forbids " in names
     weird_dir.mkdir()
     r3 = Registry.load(); r3.link(weird_dir, "special"); r3.save()
     text3 = (tmp_home / "registry.toml").read_text()

@@ -8,8 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from slopymemory import install_plan, install_steps
+from slopymemory import install_plan, install_steps, platform_ops
 from slopymemory.harnesses import Harness, OFFER_LINE
+from portable import task_gap
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -44,7 +45,7 @@ def _plan(tmp_path, known, **kw):
 def test_a_detected_unregistered_harness_lists_its_exact_command_and_the_line(tmp_path, quiet):
     h = _harness(tmp_path)
     p = _plan(tmp_path, [h])
-    lp = str(tmp_path / "home" / "venv" / "bin" / "slopymem-mcp")
+    lp = str(platform_ops.venv_program(tmp_path / "home" / "venv", "slopymem-mcp"))
     assert p["harnesses"] == [{"id": "h1", "name": "Harness One", "registered": False,
                                "config": "~/.h1/config.json", "instructions_file": str(tmp_path / "AGENT_RULES.md"),
                                "session_hook_file": None,
@@ -65,6 +66,7 @@ def test_no_harness_lists_no_harness_changes(tmp_path, quiet):
     assert _plan(tmp_path, [_harness(tmp_path)], harness=False)["harnesses"] == []
 
 
+@task_gap("the install plan blocks Windows until the installer accepts it")
 def test_the_plan_names_the_downloads_and_the_space(tmp_path, quiet):
     p = _plan(tmp_path, [])
     what = {d["what"]: d for d in p["downloads"]}
@@ -218,7 +220,7 @@ def _hook_harness(tmp_path, *, hook_present=False) -> Harness:
     from slopymemory.harnesses import claude_hook
     settings = tmp_path / "settings.json"
     if hook_present:
-        claude_hook.ensure(settings, claude_hook.command(str(tmp_path / "home" / "venv" / "bin" / "slopymem")))
+        claude_hook.ensure(settings, claude_hook.command(str(platform_ops.venv_program(tmp_path / "home" / "venv", "slopymem"))))
     h = _harness(tmp_path, registered=True, line_present=True)
     h.session_hook = lambda: settings
     return h
@@ -229,7 +231,7 @@ def test_a_harness_that_takes_hooks_lists_the_session_hook(tmp_path, quiet):
     entry = p["harnesses"][0]
     assert entry["session_hook_file"] == str(tmp_path / "settings.json")
     assert entry["changes"] == [f"add a SessionStart hook to {tmp_path / 'settings.json'} running "
-                                f"{tmp_path / 'home' / 'venv' / 'bin' / 'slopymem'} session-notice "
+                                f"{platform_ops.venv_program(tmp_path / 'home' / 'venv', 'slopymem')} session-notice "
                                 "(prints one line when a session starts in a folder with no memory store)"]
 
 
@@ -245,7 +247,7 @@ def test_the_plan_names_the_command_link_and_its_folder(tmp_path, quiet, monkeyp
     monkeypatch.setenv("XDG_BIN_HOME", str(b))
     monkeypatch.setenv("PATH", "/usr/bin")
     p = _plan(tmp_path, [])
-    assert p["command_link"] == {"path": str(b / "slopymem"), "target": str(tmp_path / "home" / "venv" / "bin" / "slopymem"),
+    assert p["command_link"] == {"path": str(b / "slopymem"), "target": str(platform_ops.venv_program(tmp_path / "home" / "venv", "slopymem")),
                                  "state": "absent", "on_path": False}
     assert str(b) in p["writes"]
 

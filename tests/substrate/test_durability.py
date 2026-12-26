@@ -44,6 +44,7 @@ def test_release_deletes_one_record_and_fail_keeps_it_with_its_error(state):
     assert du.failed_errors() == ["ValueError: bad facet"]
 
 
+@pytest.mark.linux_only                        # POSIX file modes: chmod cannot make a folder read-only on Windows
 def test_hold_fails_loudly_when_the_directory_cannot_be_written(state):
     (state / "held").mkdir()
     os.chmod(state / "held", 0o500)

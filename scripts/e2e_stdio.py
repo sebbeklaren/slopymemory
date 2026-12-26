@@ -133,7 +133,8 @@ def text_of(result) -> str:
 # --- the run -----------------------------------------------------------------------------------------------------
 
 def default_launcher() -> str:
-    beside = Path(sys.executable).parent / "slopymem-mcp"
+    from slopymemory import platform_ops
+    beside = Path(sys.executable).parent / platform_ops.exe("slopymem-mcp")
     if beside.exists():
         return str(beside)
     found = shutil.which("slopymem-mcp")
@@ -149,7 +150,7 @@ def _say(step: str, t0: float, note: str) -> None:
 async def _run(project: Path, launcher: str) -> int:
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
-    cmd = shlex.split(launcher)
+    cmd = [launcher] if Path(launcher).is_file() else shlex.split(launcher)   # a Windows path is not shell syntax
     params = StdioServerParameters(command=cmd[0], args=cmd[1:], cwd=str(project), env=dict(os.environ))
     t_all = time.monotonic()
     async with stdio_client(params, errlog=sys.stderr) as (read, write):   # the launcher's stderr, live, on ours

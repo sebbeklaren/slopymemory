@@ -2,6 +2,7 @@ import json
 import stat
 import pytest
 from slopymemory import harness_memory as hm
+from portable import mode_is
 
 
 @pytest.fixture
@@ -187,6 +188,7 @@ def test_on_raises_with_the_anchor_and_keeps_the_record_when_the_restore_write_f
     assert json.loads(settings(home).read_text()) == {"autoMemoryEnabled": True}
 
 
+@pytest.mark.linux_only                        # POSIX file modes
 def test_off_and_on_set_the_mode_on_the_temp_file_before_the_replace(home, monkeypatch):
     settings(home).write_text('{"theme": "dark"}')
     settings(home).chmod(0o600)
@@ -205,6 +207,7 @@ def test_off_and_on_set_the_mode_on_the_temp_file_before_the_replace(home, monke
     assert stat.S_IMODE(settings(home).stat().st_mode) == 0o600
 
 
+@pytest.mark.linux_only                        # POSIX file modes
 def test_the_temp_file_is_created_at_the_target_mode_not_chmodded_after(home, monkeypatch):
     """The mode must be passed to the call that CREATES the temp file, not applied with a separate chmod
     once it already holds content — otherwise the content sits at the umask's mode for however long the
@@ -279,15 +282,16 @@ def test_off_and_on_ignore_a_stale_tmp_files_own_mode(home):
 
     leave_a_stale_tmp()
     hm.turn_off("claude-code")
-    assert stat.S_IMODE(settings(home).stat().st_mode) == 0o600
+    assert mode_is(settings(home), 0o600)
     assert not tmp.exists()
 
     leave_a_stale_tmp()
     hm.turn_on("claude-code", choose=lambda p, c: pytest.fail("no conflict expected"))
-    assert stat.S_IMODE(settings(home).stat().st_mode) == 0o600
+    assert mode_is(settings(home), 0o600)
     assert not tmp.exists()
 
 
+@pytest.mark.linux_only                        # POSIX file modes
 def test_off_and_on_preserve_the_settings_files_permission_mode(home):
     settings(home).write_text('{"theme": "dark"}')
     settings(home).chmod(0o600)

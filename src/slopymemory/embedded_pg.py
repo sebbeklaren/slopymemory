@@ -56,7 +56,7 @@ def unavailable_reason() -> str | None:
     """None when the wheel can serve: its binaries and its pgvector are there. Otherwise, what is missing."""
     if BIN is None:
         return f"the embedded-postgres wheel is not importable in this venv ({IMPORT_ERROR}) — re-run the install"
-    missing = [t for t in _TOOLS if not (BIN / t).exists()]
+    missing = [t for t in _TOOLS if not (BIN / platform_ops.exe(t)).exists()]
     if missing:
         return f"the embedded-postgres wheel lacks {', '.join(missing)} under {BIN} — re-run the install"
     if not _vector_control().exists():

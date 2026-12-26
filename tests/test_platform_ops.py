@@ -1,5 +1,6 @@
 """The platform layer: Linux behaviour as before; the Windows branches, which this machine cannot run for real,
 are driven by patching IS_WINDOWS and standing in for the constants and `msvcrt` that exist only there."""
+import ast
 import os
 import re
 import shutil
@@ -371,5 +372,38 @@ def test_the_guard_sees_every_spelling(line):
 def test_only_platform_ops_does_what_differs_between_the_systems():
     src = Path(__file__).resolve().parents[1] / "src"
     hits = [f"{f.relative_to(src)}: {m.group(0).strip()}" for f in sorted(src.rglob("*.py"))
-            if f.name != "platform_ops.py" for m in LINUX_SHAPES.finditer(f.read_text())]
+            if f.name != "platform_ops.py" for m in LINUX_SHAPES.finditer(f.read_text(encoding="utf-8"))]
+    assert not hits, "\n".join(hits)
+
+
+# --- what a Windows run found --------------------------------------------------------------------------------------
+
+def test_replace_durably_puts_the_new_content_in_place_and_leaves_no_temporary_file(tmp_path):
+    tmp, path = tmp_path / "r.tmp", tmp_path / "r.json"
+    path.write_text("old", encoding="utf-8")
+    tmp.write_text("new", encoding="utf-8")
+    platform_ops.replace_durably(tmp, path)
+    assert path.read_text(encoding="utf-8") == "new" and not tmp.exists()
+
+
+def test_every_text_file_is_read_and_written_as_utf8():
+    """Without `encoding=` Python takes the machine's code page: on Windows a CLAUDE.md with a non-ASCII letter is
+    read wrong and written back wrong."""
+    src = Path(__file__).resolve().parents[1] / "src"
+    hits = []
+    for f in sorted(src.rglob("*.py")):
+        for node in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.Call):
+                continue
+            name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", None)
+            if name not in ("read_text", "write_text", "open", "fdopen"):
+                continue
+            if name in ("open", "fdopen"):
+                if isinstance(node.func, ast.Attribute) and name == "open":
+                    continue                                  # os.open, zipfile.open: not text files
+                mode = node.args[1] if len(node.args) > 1 else next((k.value for k in node.keywords if k.arg == "mode"), None)
+                if isinstance(mode, ast.Constant) and "b" in mode.value:
+                    continue
+            if not any(k.arg == "encoding" for k in node.keywords):
+                hits.append(f"{f.relative_to(src)}:{node.lineno}")
     assert not hits, "\n".join(hits)

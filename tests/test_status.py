@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from slopymemory import cli, updates
+from slopymemory import cli, updates, platform_ops
 from slopymemory.registry import Registry
 from slopymemory.store import Store
 
@@ -32,7 +32,7 @@ def test_a_linked_folder_reports_its_store(tmp_home, tmp_path, capsys, free_port
     code, out, _ = _status(capsys, "--project", str(repo))
     assert code == 0
     assert out["schema"] == 1 and out["version"] == updates.installed()
-    assert out["launcher"].endswith("slopymem-mcp") and out["home"] == str(tmp_home)
+    assert out["launcher"].endswith(platform_ops.exe("slopymem-mcp")) and out["home"] == str(tmp_home)
     assert out["project"] == {"path": str(repo.resolve()), "store": "repo", "running": False}
 
 

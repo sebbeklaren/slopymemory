@@ -20,7 +20,7 @@ def command(slopymem: str) -> str:
 def _load(f: Path) -> dict:
     """The settings as a dict ({} for a missing or empty file); OSError naming the file when it does not parse."""
     try:
-        text = f.read_text()
+        text = f.read_text(encoding="utf-8")
     except FileNotFoundError:
         return {}
     if not text.strip():

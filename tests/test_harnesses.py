@@ -3,6 +3,7 @@ import subprocess
 import pytest
 from slopymemory import harnesses
 from slopymemory.harnesses import claude_code, codex
+from portable import mode_is
 
 
 def test_known_table_has_the_three_and_a_generic_hint():
@@ -197,7 +198,7 @@ def test_ensure_offer_line_keeps_the_exact_mode_through_a_stale_tmp(tmp_path):
     tmp.chmod(0o644)
 
     assert harnesses.ensure_offer_line(f, harnesses.OFFER_LINE) == "replaced"
-    assert (f.stat().st_mode & 0o777) == 0o600
+    assert mode_is(f, 0o600)
     assert not tmp.exists()
     assert f.read_text() == f"# mine\n{harnesses.OFFER_LINE}\n"
 
@@ -210,7 +211,7 @@ def test_ensure_offer_line_keeps_the_exact_mode_through_a_symlink(tmp_path):
 
     assert harnesses.ensure_offer_line(f, harnesses.OFFER_LINE) == "replaced"
     assert f.is_symlink()
-    assert (target.stat().st_mode & 0o777) == 0o600
+    assert mode_is(target, 0o600)
     assert target.read_text() == f"# mine\n{harnesses.OFFER_LINE}\n"
 
 
@@ -220,7 +221,7 @@ def test_remove_offer_line_keeps_the_exact_mode(tmp_path):
     f.chmod(0o600)
 
     assert harnesses.remove_offer_line(f) is True
-    assert (f.stat().st_mode & 0o777) == 0o600
+    assert mode_is(f, 0o600)
     assert f.read_text() == "keep\n"
 
 
@@ -237,7 +238,7 @@ def test_ensure_offer_line_failed_write_leaves_no_tmp_and_the_file_unchanged(tmp
     with pytest.raises(OSError):
         harnesses.ensure_offer_line(f, harnesses.OFFER_LINE)
     assert f.read_text() == before
-    assert (f.stat().st_mode & 0o777) == 0o600
+    assert mode_is(f, 0o600)
     assert not (tmp_path / "CLAUDE.md.tmp").exists()
 
 
@@ -254,7 +255,7 @@ def test_remove_offer_line_failed_write_leaves_no_tmp_and_the_file_unchanged(tmp
     with pytest.raises(OSError):
         harnesses.remove_offer_line(f)
     assert f.read_text() == before
-    assert (f.stat().st_mode & 0o777) == 0o600
+    assert mode_is(f, 0o600)
     assert not (tmp_path / "AGENTS.md.tmp").exists()
 
 
@@ -267,9 +268,9 @@ def test_a_stale_line_in_a_symlinked_instructions_file_is_replaced_through_the_l
     target.write_text(f"# mine\n{OLDER_LINE}\n"); target.chmod(0o600)
     f.symlink_to(target)
     assert harnesses.register("claude-code", yes=True) == 0
-    assert f.is_symlink() and os.readlink(f) == str(target)                 # the link survives
+    assert f.is_symlink() and f.resolve() == target.resolve()                     # the link survives
     assert target.read_text() == f"# mine\n{harnesses.OFFER_LINE}\n"        # the target carries the new line
-    assert (target.stat().st_mode & 0o777) == 0o600                          # and its mode
+    assert mode_is(target, 0o600)                          # and its mode
 
 
 def test_fresh_registration_propagates_an_unwritable_instructions_file_as_a_failure(tmp_path, monkeypatch, capsys):

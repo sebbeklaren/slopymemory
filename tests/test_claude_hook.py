@@ -3,6 +3,7 @@ other key and hook left as it was, and an unparseable file never overwritten."""
 import json
 import pytest
 from slopymemory.harnesses import claude_hook
+from portable import mode_is
 
 CMD = "/opt/mem/venv/bin/slopymem session-notice"
 OURS = {"matcher": "startup", "hooks": [{"type": "command", "command": CMD}]}
@@ -74,11 +75,11 @@ def test_a_symlinked_settings_file_is_written_through_and_keeps_its_mode(tmp_pat
     real.write_text('{"model": "x"}'); real.chmod(0o600)
     link = tmp_path / "settings.json"; link.symlink_to(real)
     assert claude_hook.ensure(link, CMD) is True
-    assert link.is_symlink() and (real.stat().st_mode & 0o777) == 0o600
+    assert link.is_symlink() and mode_is(real, 0o600)
     assert json.loads(real.read_text())["hooks"] == {"SessionStart": [OURS]}
     assert claude_hook.remove(link) is True
     assert link.is_symlink() and json.loads(real.read_text()) == {"model": "x"}
-    assert (real.stat().st_mode & 0o777) == 0o600
+    assert mode_is(real, 0o600)
 
 
 def test_an_odd_hook_shape_reads_as_unreadable_not_a_crash(tmp_path):

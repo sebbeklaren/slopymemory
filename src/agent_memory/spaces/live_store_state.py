@@ -111,7 +111,7 @@ class LiveStore:
                 raise RuntimeError(
                     f"buffer WAL {wal} exists but mode=fixed never buffers — mode/state mismatch; "
                     "refusing to guess (inspect + remove or replay manually)")
-            with open(settings.m3_background_corpus_path) as f:
+            with open(settings.m3_background_corpus_path, encoding="utf-8") as f:
                 bg = [ln.strip() for ln in f if ln.strip() and not ln.startswith("#")]
             self.projector = self.fit_fn(self.embedder, bg)
             cs.save_projector(self.projector, settings.m3_projector_path)

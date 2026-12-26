@@ -4,6 +4,7 @@ import pytest
 
 REAL_HOME = os.path.expanduser("~")          # read at import, before any test points HOME somewhere else
 from live_files import snapshot                 # tests/live_files.py: shared with test_live_guard.py
+from portable import WINDOWS, fake_program
 
 
 @pytest.fixture(autouse=True)
@@ -14,6 +15,20 @@ def _real_harness_files_untouched():
     yield
     changed = [rel for rel, v in snapshot(REAL_HOME).items() if v != before[rel]]
     assert not changed, f"this test changed the real {', '.join('~/' + c for c in changed)} — isolate HOME/KNOWN"
+
+
+@pytest.fixture(autouse=True)
+def _home_means_userprofile(monkeypatch):
+    """Windows takes the home folder from USERPROFILE, not HOME: a test that moves HOME moves both."""
+    if not WINDOWS:
+        return
+    real = monkeypatch.setenv
+
+    def setenv(name, value, prepend=None):
+        real(name, value, prepend)
+        if name == "HOME":
+            real("USERPROFILE", value)
+    monkeypatch.setattr(monkeypatch, "setenv", setenv)
 
 
 @pytest.fixture(autouse=True)
@@ -60,9 +75,8 @@ def broken_pg_tools(tmp_path, monkeypatch):
     Postgres that is down, a role without rights, or a missing database."""
     bin_dir = tmp_path / "fakebin"; bin_dir.mkdir()
     for tool in ("psql", "createdb", "dropdb"):
-        f = bin_dir / tool
-        f.write_text("#!/bin/sh\necho 'FATAL: boom' >&2\nexit 1\n"); f.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+        fake_program(bin_dir, tool, "echo 'FATAL: boom' >&2\nexit 1", "echo FATAL: boom 1>&2\nexit /b 1")
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     return bin_dir
 
 
@@ -72,9 +86,8 @@ def fake_pg_dump(tmp_path, monkeypatch):
     real database (and the launcher subprocesses they spawn, which inherit PATH) still pass the backup step."""
     bin_dir = tmp_path / "fake_pg_bin"
     bin_dir.mkdir()
-    exe = bin_dir / "pg_dump"
-    exe.write_text('#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = "-f" ] && out="$2"; shift; done\necho stub > "$out"\n')
-    exe.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    exe = fake_program(bin_dir, "pg_dump", 'while [ $# -gt 0 ]; do [ "$1" = "-f" ] && out="$2"; shift; done\necho stub > "$out"',
+                       ':next\nif "%~1"=="" goto done\nif "%~1"=="-f" set "out=%~2"\nshift\ngoto next\n:done\necho stub> "%out%"')
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("SLOPYMEM_PG_ROOT", str(tmp_path / "no_pg_root"))      # the machine's own majors must not win over the stub
     return exe

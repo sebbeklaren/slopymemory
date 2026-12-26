@@ -11,6 +11,6 @@ def apply_schema(conn: psycopg.Connection) -> None:
         raise ValueError(
             f"settings.embed_dim={settings.embed_dim} but schema.sql uses vector({EXPECTED_DIM})"
         )
-    sql = resources.files("agent_memory.store").joinpath("schema.sql").read_text()
+    sql = resources.files("agent_memory.store").joinpath("schema.sql").read_text(encoding="utf-8")
     with conn.cursor() as cur:
         cur.execute(sql)

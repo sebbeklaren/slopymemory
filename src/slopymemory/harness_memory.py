@@ -39,7 +39,7 @@ def _records() -> dict:
     if not f.exists():
         return {}
     try:
-        d = json.loads(f.read_text())
+        d = json.loads(f.read_text(encoding="utf-8"))
     except ValueError as e:
         raise HarnessMemoryError(f"{f} does not read ({e}); nothing changed{ANCHOR}") from None
     if not isinstance(d, dict):
@@ -65,7 +65,7 @@ def has_record(harness_id: str) -> bool:
 def _read_settings(f: Path) -> tuple[str | None, dict]:
     if not f.exists():
         return None, {}
-    text = f.read_text()
+    text = f.read_text(encoding="utf-8")
     try:
         d = json.loads(text)
     except ValueError as e:

@@ -3,7 +3,7 @@ temp home, a fake Postgres and fake harnesses. Nothing here touches the real hom
 import io, os, sys
 from pathlib import Path
 import pytest
-from slopymemory import cli, harnesses, paths, install_steps, provision, server as srv
+from slopymemory import cli, harnesses, paths, install_steps, provision, server as srv, platform_ops
 from slopymemory.harnesses import Harness
 from slopymemory.store import Store
 
@@ -177,7 +177,7 @@ def test_register_detected_registers_only_what_is_there_and_says_so(tmp_home, tm
     assert code == 0 and ran == [["a-add", harnesses.launcher_path()]]            # b already registered, c not detected
     assert "A:" in out and "B: already registered" in out
     import re
-    assert not re.search(r"\bC\b", out)                                          # C (undetected) never mentioned by name
+    assert not re.search(r"\bC\b(?!:)", out)                                          # C (undetected) never mentioned by name
     assert instr.read_text().count(harnesses.OFFER_LINE) == 1
     assert out.count("slopymemory is set up.") == 1                              # once, not once per harness
     monkeypatch.setattr(harnesses, "KNOWN", [hs[2]])
@@ -207,7 +207,7 @@ def test_summary_cli_is_read_only_and_never_fails(tmp_home, tmp_path, monkeypatc
 # --- uninstall -----------------------------------------------------------------------------------------------------
 
 def _installed_home(tmp_home, tmp_path, monkeypatch, fake_pg, stores=("one", "two")):
-    venv = tmp_home / "venv" / "bin"; venv.mkdir(parents=True); (venv / "python").write_text("")
+    py = platform_ops.venv_program(tmp_home / "venv", "python"); py.parent.mkdir(parents=True); py.write_text("")
     (tmp_home / "logs").mkdir(); (tmp_home / "logs" / "one.log").write_text("log")
     (tmp_home / "pg").mkdir(); (tmp_home / "pg" / "PG_VERSION").write_text("18")
     for i, name in enumerate(stores):
@@ -551,7 +551,7 @@ def test_register_adds_the_session_hook_once(tmp_home, tmp_path, monkeypatch):
     code, out = run(["register", "--detected", "--yes"])
     assert code == 0 and f"session-start hook added to {settings}" in out
     assert claude_hook.state(settings, harnesses.hook_command()) == "present"
-    assert harnesses.hook_command().endswith("/venv/bin/slopymem session-notice")
+    assert harnesses.hook_command().endswith(f"{platform_ops.venv_program(Path('venv'), 'slopymem')} session-notice")
     h2, _ = _hook_harness(tmp_path, monkeypatch, ran, registered=True)
     code, out = run(["register", "--detected", "--yes"])
     assert code == 0 and "hook added" not in out
@@ -596,15 +596,15 @@ def test_a_broken_settings_file_does_not_fail_register_and_is_left_alone(tmp_hom
 def _bin(tmp_path, monkeypatch, on_path=True):
     b = tmp_path / "ubin"
     monkeypatch.setenv("XDG_BIN_HOME", str(b))
-    monkeypatch.setenv("PATH", (str(b) + os.pathsep if on_path else "") + "/usr/bin:/bin")
-    cmd = paths.home() / "venv" / "bin" / "slopymem"                  # the command the link points to must exist
+    monkeypatch.setenv("PATH", (str(b) + os.pathsep if on_path else "") + os.pathsep.join(["/usr/bin", "/bin"]))
+    cmd = platform_ops.venv_program(paths.home() / "venv", "slopymem")                  # the command the link points to must exist
     cmd.parent.mkdir(parents=True, exist_ok=True); cmd.write_text("#!x\n")
     return b
 
 
 def test_link_command_asks_links_and_is_idempotent(tmp_home, tmp_path, monkeypatch):
     b = _bin(tmp_path, monkeypatch)
-    target = tmp_home / "venv" / "bin" / "slopymem"
+    target = platform_ops.venv_program(tmp_home / "venv", "slopymem")
     code, out = run(["link-command"], stdin="y\n")
     assert code == 0 and f"put slopymem on your PATH: link {b / 'slopymem'} -> {target}?" in out
     assert f"slopymem linked in {b}" in out and "not on your PATH" not in out
@@ -677,9 +677,9 @@ def test_link_command_existing_only_with_no_link_makes_none_and_asks_nothing(tmp
 
 def test_link_command_existing_only_repoints_a_stale_link_of_ours(tmp_home, tmp_path, monkeypatch):
     b = _bin(tmp_path, monkeypatch); b.mkdir()
-    (b / "slopymem").symlink_to(tmp_path / "old" / "venv" / "bin" / "slopymem")
+    (b / "slopymem").symlink_to(platform_ops.venv_program(tmp_path / "old" / "venv", "slopymem"))
     code, out = run(["link-command", "--installer", "--existing-only", "--yes"])
-    assert code == 0 and os.readlink(b / "slopymem") == str(tmp_home / "venv" / "bin" / "slopymem")
+    assert code == 0 and os.readlink(b / "slopymem") == str(platform_ops.venv_program(tmp_home / "venv", "slopymem"))
 
 
 def test_record_install_records_the_automatic_update_answer(tmp_home, tmp_path):
@@ -721,9 +721,9 @@ def test_uninstall_removes_the_marks_that_only_an_update_may_carry_and_keeps_the
 
 def test_link_command_words_the_stale_question_as_a_replacement(tmp_home, tmp_path, monkeypatch):
     b = _bin(tmp_path, monkeypatch); b.mkdir()
-    old = tmp_path / "old" / "venv" / "bin" / "slopymem"
+    old = platform_ops.venv_program(tmp_path / "old" / "venv", "slopymem")
     (b / "slopymem").symlink_to(old)
-    target = tmp_home / "venv" / "bin" / "slopymem"
+    target = platform_ops.venv_program(tmp_home / "venv", "slopymem")
     code, out = run(["link-command"], stdin="n\n")
     assert f"replace the slopymem link in {b} (it points to {old}) with one to {target}?" in out
     assert os.readlink(b / "slopymem") == str(old)

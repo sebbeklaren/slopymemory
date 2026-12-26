@@ -35,10 +35,10 @@ def _no_store(folder: Path) -> bool:
             return False
         refuse_unsuitable_dir(folder, reg)               # home, `/`, an ancestor of a linked folder: never a store
         seen_file = paths.home() / "noticed"
-        if seen_file.exists() and str(folder) in seen_file.read_text().splitlines():
+        if seen_file.exists() and str(folder) in seen_file.read_text(encoding="utf-8").splitlines():
             return False
         if paths.home().is_dir():
-            with open(seen_file, "a") as f:
+            with open(seen_file, "a", encoding="utf-8", newline="\n") as f:
                 f.write(f"{folder}\n")
     except Exception:                                     # refused (home, `/`, an ancestor), a broken registry, an unreadable file: say nothing
         return False

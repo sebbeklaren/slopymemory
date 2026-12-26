@@ -93,7 +93,7 @@ def locked_wheels(lock: Path, platform_tags: tuple[str, ...], root: str | None =
     tags. With `root` (the project's own package in the lock), only the packages reachable through its
     `dependencies` count — the dev group is not installed by `uv sync --no-dev`. Without `root`, every package.
     A package with no fitting wheel is skipped (nothing to download for it here; uv would say so itself)."""
-    data = tomllib.loads(lock.read_text())
+    data = tomllib.loads(lock.read_text(encoding="utf-8"))
     packages: dict[str, list[dict]] = {}
     for p in data.get("package", []):
         packages.setdefault(p["name"], []).append(p)
@@ -364,7 +364,7 @@ def code_files(weights_snapshot: Path) -> list[str]:
     """The module files the model's config names for its classes (`<repo>--<module>.<Class>` → `<module>.py`)."""
     cfg = Path(weights_snapshot) / "config.json"
     try:
-        auto_map = json.loads(cfg.read_text()).get("auto_map", {})
+        auto_map = json.loads(cfg.read_text(encoding="utf-8")).get("auto_map", {})
     except (ValueError, OSError):
         return []
     mods = {v.split("--", 1)[1].rsplit(".", 1)[0] for v in auto_map.values() if isinstance(v, str) and "--" in v}
@@ -386,7 +386,7 @@ def remote_code_repos(snapshot_dir: Path) -> list[str]:
     if not cfg.exists():
         return []
     try:
-        auto_map = json.loads(cfg.read_text()).get("auto_map", {})
+        auto_map = json.loads(cfg.read_text(encoding="utf-8")).get("auto_map", {})
     except (ValueError, OSError):
         return []
     repos = {v.split("--", 1)[0] for v in auto_map.values() if isinstance(v, str) and "--" in v}

@@ -1,7 +1,8 @@
-import os, sys, time, threading
+import contextlib, os, sys, time, threading
 import pytest
-from slopymemory import server
+from slopymemory import platform_ops, server
 from slopymemory.store import Store
+from portable import task_gap
 
 
 def test_probe_true_for_any_http_answer_false_when_refused(fake_http_server, free_port):
@@ -89,6 +90,7 @@ def test_ensure_up_reports_a_server_that_exits_at_once_with_its_log_tail(tmp_hom
     assert "exited with code 3" in msg and "FATAL: no such database" in msg and "dies" in msg and "SETUP.md#servers" in msg
 
 
+@pytest.mark.linux_only                        # ss
 def test_pid_on_port_names_a_missing_ss(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
     with pytest.raises(RuntimeError) as e:
@@ -107,11 +109,14 @@ def test_stop_refuses_a_process_that_is_not_this_stores_server(tmp_home, free_po
         for _ in range(50):
             if server.pid_on_port(free_port): break
             time.sleep(0.1)
+        owner = server.pid_on_port(free_port)     # not p.pid on Windows: a venv's python.exe starts the real one
         with pytest.raises(RuntimeError) as e:
             server.stop(st)
-        assert "not this store's server" in str(e.value) and str(p.pid) in str(e.value) and "SETUP.md#servers" in str(e.value)
+        assert "not this store's server" in str(e.value) and f"pid {owner}," in str(e.value) and "SETUP.md#servers" in str(e.value)
         assert p.poll() is None, "the foreign process must not have been signalled"
     finally:
+        with contextlib.suppress(ProcessLookupError, TypeError):
+            platform_ops.stop_process(server.pid_on_port(free_port))
         p.send_signal(signal.SIGTERM); p.wait(5)
 
 
@@ -134,10 +139,10 @@ def test_stop_raises_when_the_server_ignores_sigterm_so_remove_cannot_drop_a_liv
     monkeypatch.setattr(server, "_owns", lambda pid, store: True)
     monkeypatch.setattr(server, "probe", lambda port: True)                 # never goes down
     sent = []
-    monkeypatch.setattr(server.os, "kill", lambda pid, sig: sent.append((pid, sig)))
+    monkeypatch.setattr(server.platform_ops, "stop_process", sent.append)    # SIGTERM or TerminateProcess: test_platform_ops
     with pytest.raises(RuntimeError) as e:
         server.stop(st, wait_s=0.3)
-    assert sent == [(4242, server.signal.SIGTERM)]
+    assert sent == [4242]
     assert "did not exit" in str(e.value) and "4242" in str(e.value) and "SETUP.md#servers" in str(e.value)
 
 

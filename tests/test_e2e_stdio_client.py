@@ -4,7 +4,7 @@ import os, sys
 from pathlib import Path
 from types import SimpleNamespace
 import pytest
-from slopymemory import server
+from slopymemory import server, platform_ops
 from slopymemory.store import Store
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
@@ -154,9 +154,9 @@ def test_run_refuses_a_project_that_is_not_a_directory(tmp_path, capsys):
 
 def test_default_launcher_is_the_one_beside_the_interpreter(monkeypatch, tmp_path):
     fake_bin = tmp_path / "bin"; fake_bin.mkdir()
-    (fake_bin / "slopymem-mcp").write_text("#!/bin/sh\n")
+    (fake_bin / platform_ops.exe("slopymem-mcp")).write_text("#!/bin/sh\n")
     monkeypatch.setattr(e2e.sys, "executable", str(fake_bin / "python"))
-    assert e2e.default_launcher() == str(fake_bin / "slopymem-mcp")
+    assert e2e.default_launcher() == str(fake_bin / platform_ops.exe("slopymem-mcp"))
     monkeypatch.setattr(e2e.sys, "executable", str(tmp_path / "elsewhere" / "python"))
     monkeypatch.setenv("PATH", str(tmp_path / "nowhere"))
     with pytest.raises(SystemExit, match="no slopymem-mcp"):

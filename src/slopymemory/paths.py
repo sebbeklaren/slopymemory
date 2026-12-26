@@ -67,7 +67,7 @@ def write_atomic(f: Path, text: str) -> None:
     registry or store.toml for every launcher on the machine to trip over."""
     f.parent.mkdir(parents=True, exist_ok=True)
     tmp = f.with_name(f.name + ".tmp")
-    tmp.write_text(text)
+    tmp.write_text(text, encoding="utf-8", newline="\n")
     os.replace(tmp, f)
 
 
@@ -109,7 +109,7 @@ def write_atomic_with_mode(target: Path, text: str, mode: int | None, *,
         except BaseException:
             os.close(fd)
             raise
-        with os.fdopen(fd, "w") as fh:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(text)
         do_replace(tmp, target)
     except BaseException:

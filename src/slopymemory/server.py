@@ -36,7 +36,7 @@ def _died(store: Store, returncode: int) -> ServerNotUp:
 def log_tail(store: Store, lines: int = 5) -> str:
     """The last lines of the store's log, or why they could not be read — never an exception."""
     try:
-        tail = store.log_file().read_text(errors="replace").splitlines()[-lines:]
+        tail = store.log_file().read_text(errors="replace", encoding="utf-8").splitlines()[-lines:]
     except OSError as e:
         return f"(log unreadable: {e})"
     return " | ".join(l.strip() for l in tail) or "(log empty)"
@@ -144,5 +144,5 @@ def stop(store: Store, wait_s: float = 10.0) -> bool:
         time.sleep(0.2)
     # Not False: False means "nothing was running", and `remove` would go on to drop the database under
     # a server that is still serving it.
-    raise RuntimeError(f"store {store.name}: server pid {pid} did not exit within {wait_s:g} s of SIGTERM; "
+    raise RuntimeError(f"store {store.name}: server pid {pid} did not exit within {wait_s:g} s of being asked to stop; "
                        f"still listening on port {store.port} — see SETUP.md#servers")

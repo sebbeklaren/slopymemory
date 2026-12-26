@@ -94,7 +94,8 @@ def test_ensure_running_refuses_a_socket_path_too_long_for_unix_sockets_without_
 
 def test_uri_is_the_unix_socket_dsn_of_the_data_dir(tmp_path):
     pgdata = tmp_path / "pg"
-    assert embedded_pg.uri(pgdata, "e_memory") == f"host='{pgdata}' port=5432 user=postgres dbname='e_memory'"
+    host = str(pgdata).replace("\\", "\\\\")                                  # libpq: a backslash is escaped
+    assert embedded_pg.uri(pgdata, "e_memory") == f"host='{host}' port=5432 user=postgres dbname='e_memory'"
     assert embedded_pg.uri(pgdata, "e_memory").startswith(embedded_pg.uri_prefix(pgdata))
     assert not embedded_pg.uri(tmp_path / "other", "e_memory").startswith(embedded_pg.uri_prefix(pgdata))
 

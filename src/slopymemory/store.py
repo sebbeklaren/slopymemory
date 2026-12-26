@@ -66,7 +66,7 @@ class Store:
     def load(cls, name: str) -> "Store":
         f = cls.dir_of(name) / "store.toml"
         try:
-            d = tomllib.loads(f.read_text())
+            d = tomllib.loads(f.read_text(encoding="utf-8"))
             st = cls(name=d["name"], dialect=d["dialect"], port=int(d["port"]), database=d["database"],
                      postgres=d["postgres"], env=dict(d.get("env", {})), created=d["created"])
         except tomllib.TOMLDecodeError as e:

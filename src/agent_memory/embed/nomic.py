@@ -69,7 +69,7 @@ class NomicEmbedder:
         """The repository the model's classes live in, from the snapshot's `auto_map` (falls back to the known one)."""
         import json, os
         try:
-            auto_map = json.load(open(os.path.join(weights_dir, "config.json"))).get("auto_map", {})
+            auto_map = json.load(open(os.path.join(weights_dir, "config.json"), encoding="utf-8")).get("auto_map", {})
         except (OSError, ValueError):
             return cls.CODE_REPO
         repos = {v.split("--", 1)[0] for v in auto_map.values() if isinstance(v, str) and "--" in v}

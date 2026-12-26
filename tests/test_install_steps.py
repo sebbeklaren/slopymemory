@@ -3,6 +3,7 @@ in this file: the one function that asks a server for a size is stubbed."""
 import json
 import pytest
 from slopymemory import install_steps as s
+from portable import task_gap
 
 LOCK = '''
 [[package]]
@@ -150,18 +151,19 @@ def test_cached_wheels_reads_uvs_cache_layout_and_says_when_it_cannot(tmp_path):
     assert s.cached_wheels(None, wheels) is None                       # `uv cache dir` did not answer: unknown, not "nothing"
     archive = cache / "archive-v0" / "abc"; archive.mkdir(parents=True)
     entry = cache / "wheels-v5" / "index" / "e1d1" / "torch"; entry.mkdir(parents=True)     # another index: one level deeper
-    (entry / "2.12.0+cpu-cp313-cp313-manylinux_2_28_x86_64").symlink_to(archive)
+    (entry / "2.12.0+cpu-cp313-cp313-manylinux_2_28_x86_64").symlink_to(archive, target_is_directory=True)
     (entry / "2.12.0+cpu-cp313-cp313-manylinux_2_28_x86_64.http").write_bytes(b"...torch-2.12.0+cpu-cp313-cp313-manylinux_2_28_x86_64.whl...")
     (entry / "2.12.0+cpu-cp313-cp313-macosx_11_0_arm64.msgpack").write_bytes(b"torch-2.12.0+cpu-cp313-cp313-macosx_11_0_arm64.whl")  # metadata only: never fetched
     assert s.cached_wheels(cache, wheels) == {"torch"}
     pypi = cache / "wheels-v5" / "pypi" / "tomli-w"; pypi.mkdir(parents=True)
-    (pypi / "1.2.0-527811ebca4593a1").symlink_to(tmp_path / "gone")           # uv hashes a long tag string; a dangling link is not a cached wheel
+    (pypi / "1.2.0-527811ebca4593a1").symlink_to(tmp_path / "gone", target_is_directory=True)           # uv hashes a long tag string; a dangling link is not a cached wheel
     (pypi / "1.2.0-527811ebca4593a1.http").write_bytes(b"tomli_w-1.2.0-py3-none-any.whl")
     assert s.cached_wheels(cache, wheels) == {"torch"}
     (tmp_path / "gone").mkdir()
     assert s.cached_wheels(cache, wheels) == {"torch", "tomli-w"}
 
 
+@task_gap("the install steps know only Linux wheel tags until the installer accepts Windows")
 def test_preflight_prints_the_size_before_asking_and_refuses_a_no(tmp_path, monkeypatch, capsys):
     lock = tmp_path / "uv.lock"; lock.write_text(LOCK.replace(", size = 200000000", "").replace(", size = 70000000", ""))
     monkeypatch.setattr(s, "free_bytes", lambda p: 10 * 1024**3)
@@ -176,6 +178,7 @@ def test_preflight_prints_the_size_before_asking_and_refuses_a_no(tmp_path, monk
     assert rc == 0
 
 
+@task_gap("the install steps know only Linux wheel tags until the installer accepts Windows")
 def test_preflight_on_a_fresh_machine_says_nothing_is_cached_yet_not_an_error(tmp_path, monkeypatch, capsys):
     lock = tmp_path / "uv.lock"; lock.write_text(LOCK)
     monkeypatch.setattr(s, "free_bytes", lambda p: 10 * 1024**3)
@@ -184,6 +187,7 @@ def test_preflight_on_a_fresh_machine_says_nothing_is_cached_yet_not_an_error(tm
     assert "about 191 MB for 2 package(s) (nothing in uv's cache yet)" in out and "could not" not in out
 
 
+@task_gap("the install steps know only Linux wheel tags until the installer accepts Windows")
 def test_preflight_gives_both_numbers_when_the_cache_is_readable(tmp_path, monkeypatch, capsys):
     """The cache-subtracted size is a floor (uv refetches a cached wheel it cannot verify), the full size the ceiling."""
     lock = tmp_path / "uv.lock"; lock.write_text(LOCK)
@@ -194,6 +198,7 @@ def test_preflight_gives_both_numbers_when_the_cache_is_readable(tmp_path, monke
     assert "about 0 MB for 1 package(s)" in out and "1 found there" in out and "191 MB without the cache" in out
 
 
+@task_gap("the install steps know only Linux wheel tags until the installer accepts Windows")
 def test_preflight_says_which_sizes_it_could_not_find_out(tmp_path, monkeypatch, capsys):
     lock = tmp_path / "uv.lock"; lock.write_text(LOCK.replace(", size = 200000000", "").replace(", size = 70000000", ""))
     monkeypatch.setattr(s, "free_bytes", lambda p: 10 * 1024**3)
@@ -204,6 +209,7 @@ def test_preflight_says_which_sizes_it_could_not_find_out(tmp_path, monkeypatch,
     assert "unknown size" in out and "torch" in out and "0 MB" in out
 
 
+@pytest.mark.linux_only                        # ss
 def test_preflight_refuses_without_ss_before_any_download_and_names_iproute2(tmp_path, monkeypatch, capsys):
     """Seen on a slim container: everything installed, then `slopymem stop` and the doctor's servers check had no
     `ss` to find the process on a store's port. The preflight says so before a byte is fetched."""
@@ -215,6 +221,7 @@ def test_preflight_refuses_without_ss_before_any_download_and_names_iproute2(tmp
     assert "ss" in out and "iproute2" in out and "SETUP.md#servers" in out and "download:" not in out
 
 
+@pytest.mark.linux_only                        # ss
 def test_check_tools_passes_when_ss_is_there(monkeypatch):
     monkeypatch.setattr(s.shutil, "which", lambda name: f"/usr/bin/{name}")
     ok, msg = s.check_tools()

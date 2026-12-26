@@ -352,13 +352,13 @@ def cmd_update(a) -> int:
         return fail(f"git pull --ff-only refused: {pull.stderr.strip()} — see SETUP.md#update")
     # What the pulled clone IS — the version its installer will install — never a tag it may not contain.
     try:
-        target = tomllib.loads((source / "pyproject.toml").read_text())["project"]["version"]
+        target = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
     except (OSError, KeyError, tomllib.TOMLDecodeError) as e:
         return fail(f"the pulled clone has no readable version in pyproject.toml ({e}) — see SETUP.md#update")
     if not updates.parse(target) or not updates.parse(old) or updates.parse(target) <= updates.parse(old):
         print(f"slopymemory {old} is already the newest")
         return 0
-    notes = _changes_between((source / "CHANGELOG.md").read_text(), old, target) if (source / "CHANGELOG.md").exists() else ""
+    notes = _changes_between((source / "CHANGELOG.md").read_text(encoding="utf-8"), old, target) if (source / "CHANGELOG.md").exists() else ""
     print(f"updating slopymemory {old} -> {target}\n\n{notes}\n")
     rc = run_installer(source, updates.install_flags())
     if rc != 0:
@@ -379,7 +379,7 @@ def _print_notes() -> int:
         return fail("there is no valid install record (~/.slopymemory/install.toml) to find the clone's CHANGELOG — "
                     "see SETUP.md#update")
     try:
-        changelog = (Path(info["source"]) / "CHANGELOG.md").read_text()
+        changelog = (Path(info["source"]) / "CHANGELOG.md").read_text(encoding="utf-8")
     except (OSError, ValueError) as e:
         return fail(f"cannot read the CHANGELOG of the clone at {info['source']}: {e} — see SETUP.md#update")
     r = updates.read_result()
@@ -436,7 +436,7 @@ def cmd_auto_run(a) -> int:
                 return 0
             old = updates.installed()
             paths.logs_dir().mkdir(parents=True, exist_ok=True)
-            with open(paths.logs_dir() / "update.log", "a") as log:
+            with open(paths.logs_dir() / "update.log", "a", encoding="utf-8", newline="\n") as log:
                 log.write(f"=== {dt.datetime.now(dt.timezone.utc).isoformat()} slopymem update --auto-run {old} -> {latest}\n")
                 log.flush()
                 result = {"from": old, "to": latest, "outcome": "ok", "reason": None, "offers_waiting": []}
@@ -640,7 +640,7 @@ def cmd_link_command(a) -> int:
     elif not confirm(f"replace the slopymem link in {b} (it points to {os.readlink(b / cl.NAME)}) with one to {target}?"
                      if state == "stale" else f"put slopymem on your PATH: link {b / cl.NAME} -> {target}?", a.yes):
         if a.installer and paths.home().is_dir():
-            declined.write_text("no\n")          # every `slopymem update` re-runs the installer: ask once
+            declined.write_text("no\n", encoding="utf-8", newline="\n")          # every `slopymem update` re-runs the installer: ask once
         print(f"not linked; the command is {target}"); return 0
     else:
         declined.unlink(missing_ok=True)

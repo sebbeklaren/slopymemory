@@ -1,5 +1,5 @@
 """What Linux and Windows do differently: file locks, how a child process is started, where a venv keeps its
-programs and packages, owner-only file modes, and how processes and port owners are found and stopped. The other
+programs and packages, owner-only file modes, how a rename is made durable, and how processes and port owners are found and stopped. The other
 modules ask here, so there is one place to read.
 
 Standard library only at module level: `install.sh --plan` imports it on a bare interpreter. Everything that exists
@@ -126,6 +126,12 @@ def exe(name: str) -> str:
     return f"{name}.exe" if IS_WINDOWS else name
 
 
+def on_path(name: str) -> str:
+    """How to start a program found on PATH. Linux: by its name. Windows starts only `.exe` files by name, so the
+    path is looked up first, which also finds `.cmd` and `.bat`."""
+    return (shutil.which(name) or name) if IS_WINDOWS else name
+
+
 def venv_program(venv: Path, name: str) -> Path:
     """A program of a venv, by its path."""
     return venv_bin(venv) / exe(name)
@@ -141,6 +147,28 @@ def set_owner_only(fd: int, mode: int) -> None:
     modes, and the user's profile folder, where the home lives, is private by its ACLs."""
     if not IS_WINDOWS:
         os.fchmod(fd, mode)
+
+
+def replace_durably(tmp: Path, path: Path) -> None:
+    """`os.replace` that has reached the disk when it returns, so the new name survives a power loss. Linux: the
+    rename, then an fsync of the directory. Windows cannot open a directory to fsync it: the rename itself is asked
+    to write through."""
+    if IS_WINDOWS:
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        move = kernel32.MoveFileExW
+        move.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD)
+        move.restype = wintypes.BOOL
+        if not move(str(tmp), str(path), 0x1 | 0x8):     # MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH
+            raise ctypes.WinError(ctypes.get_last_error())
+        return
+    os.replace(tmp, path)
+    fd = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def port_owner(port: int) -> int | None:

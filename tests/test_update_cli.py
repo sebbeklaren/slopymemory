@@ -1,3 +1,4 @@
+import os
 import subprocess
 from pathlib import Path
 
@@ -72,7 +73,7 @@ def test_update_refuses_a_clone_with_local_changes(installed, tmp_path, capsys):
 def test_update_with_the_clone_gone_prints_the_manual_path(installed, capsys):
     import shutil
     remote, work, calls = installed
-    shutil.rmtree(work)
+    shutil.rmtree(work, onexc=lambda f, p, _: (os.chmod(p, 0o700), f(p)))     # git objects are read-only: Windows
     assert cli.main(["update", "--yes"]) == 1
     err = capsys.readouterr().err
     assert str(remote) in err and "./install.sh" in err and "SETUP.md#update" in err
