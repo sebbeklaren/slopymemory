@@ -109,6 +109,7 @@ jobs:
           key: hf-model-windows-${{ hashFiles('src/agent_memory/config.py') }}
       - run: uv python install 3.13
       - run: uv sync --frozen --no-dev --python 3.13
+      - run: .venv\Scripts\slopymem install-model --yes      # the installer's step 4 (no install.ps1 yet)
       - name: a session through the launcher over stdio
         run: |
           New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\proj" | Out-Null
