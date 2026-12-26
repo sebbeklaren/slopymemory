@@ -143,7 +143,7 @@ def tcp_2b(cluster: Cluster) -> None:
     port = free_port()
     # Elsewhere than Windows the build's default socket directory is a system one, so the socket is switched off.
     options = f"-h 127.0.0.1 -p {port}" + ("" if platform_ops.IS_WINDOWS else ' -k ""')
-    cluster.step("pg_ctl start", lambda: cluster.start(options))
+    cluster.step("pg_ctl start", lambda: cluster.start(options, captured=True))
     base = f"host=127.0.0.1 port={port} user={embedded_pg.ROLE} dbname=postgres"
 
     def refused() -> str:
