@@ -160,7 +160,10 @@ def tcp_2b(cluster: Cluster) -> None:
 
 
 def attempt(label: str, dirname: str, run) -> bool:
-    top = Path(tempfile.mkdtemp(prefix="pgp-"))
+    # Not mkdtemp: on Windows Python 3.13 gives its 0700 an ACL of SYSTEM, Administrators and the owner, and initdb
+    # drops the Administrators group of an elevated user (the CI runner), so it could not read its own directory.
+    top = Path(tempfile.gettempdir()) / f"pgp-{secrets.token_hex(4)}"
+    top.mkdir()
     cluster = Cluster(label, top / dirname)
     try:
         cluster.root.mkdir()
