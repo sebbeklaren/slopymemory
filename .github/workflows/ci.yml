@@ -64,6 +64,18 @@ jobs:
       - run: uv sync --frozen --extra dev --python 3.13
       - run: .venv\Scripts\python -m pytest -q -m "not embed and not pg and not substrate and not linux_only"
 
+  pg-probe-windows:                          # temporary: measures socket vs TCP for the embedded Postgres
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          enable-cache: true
+      - run: uv python install 3.13
+      - run: uv sync --frozen --extra dev --python 3.13
+      - run: .venv\Scripts\python scripts/win_pg_probe.py
+
   e2e-embedded:
     runs-on: ubuntu-26.04
     timeout-minutes: 30                      # a hung install or session must not run for the default six hours
