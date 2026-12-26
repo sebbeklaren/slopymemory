@@ -35,7 +35,7 @@ async def test_bridges_to_the_stores_server_starting_it_on_demand(tmp_home, tmp_
                     assert names == ["memory_ping", "memory_slow", "memory_session"]
                     res = await s.call_tool("memory_ping", {"text": "hi"})
                     assert res.content[0].text == "pong:hi"
-        assert server.probe(free_port), f"the server outlives the session; its log: {server.log_tail(Store.load('repo'))}"
+        assert server.probe(free_port), f"the server outlives the session; its log starts: {Store.load('repo').log_file().read_text(errors='replace')[:600]}"
         # The env-driven fakes this test relies on are production code paths; a launcher running with
         # any of them set must say so on stderr, once, so a stray variable in a user's shell is never silent.
         hook_lines = [l for l in errlog.read_text().splitlines() if "TEST HOOK active" in l]
@@ -377,7 +377,7 @@ async def test_a_server_crashed_under_the_session_is_restarted_and_reconnected_o
                     res = await asyncio.wait_for(s.call_tool("memory_ping", {"text": "two"}), 30)
                     assert not res.is_error, res.content[0].text
                     assert res.content[0].text == "pong:two"
-        assert server.probe(store.port), f"the reconnect started the server again; its log: {server.log_tail(store)}"
+        assert server.probe(store.port), f"the reconnect started the server again; its log starts: {store.log_file().read_text(errors='replace')[:600]}"
         assert len(_reconnect_lines(errlog)) == 1, errlog.read_text()
     finally:
         server.stop(store)

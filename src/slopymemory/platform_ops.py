@@ -176,9 +176,9 @@ def port_owner(port: int) -> int | None:
     if IS_WINDOWS:
         import psutil
         listening = {c.laddr.ip: c.pid for c in psutil.net_connections(kind="tcp4")
-                     if c.status == psutil.CONN_LISTEN and c.laddr.port == port
-                     and psutil.pid_exists(c.pid)}                          # the table outlives an ended process briefly
-        return listening.get("127.0.0.1") or listening.get("0.0.0.0")       # a wildcard listener answers there too
+                     if c.status == psutil.CONN_LISTEN and c.laddr.port == port}
+        pid = listening.get("127.0.0.1") or listening.get("0.0.0.0")        # a wildcard listener answers there too
+        return None if pid is None or _ended(psutil, pid) else pid
     try:
         out = subprocess.run(["ss", "-ltnp"], capture_output=True, text=True, check=False).stdout
     except FileNotFoundError:
@@ -187,6 +187,17 @@ def port_owner(port: int) -> int | None:
         if f":{port} " in line and "pid=" in line:
             return int(line.split("pid=")[1].split(",")[0])
     return None
+
+
+def _ended(psutil, pid: int) -> bool:
+    """Windows: the TCP table still names a process for a moment after it was ended."""
+    try:
+        psutil.Process(pid).cmdline()
+    except psutil.NoSuchProcess:
+        return True
+    except (psutil.Error, OSError):                 # another user's: there, but not to be read
+        return False
+    return False
 
 
 def cmdline(pid: int) -> str:

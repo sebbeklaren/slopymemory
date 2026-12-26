@@ -300,7 +300,7 @@ def test_windows_port_owner_is_the_listener_on_loopback(psutil):
              _conn("0.0.0.0", 5000, "LISTEN", 3), _conn("127.0.0.1", 5000, "LISTEN", 4),
              _conn("127.0.0.1", 50001, "LISTEN", 5), _conn("0.0.0.0", 6000, "LISTEN", 6)]
     psutil.net_connections = lambda kind: conns
-    psutil.pid_exists = lambda pid: True
+    psutil.Process = lambda pid: types.SimpleNamespace(cmdline=lambda: ["python.exe"])
     assert platform_ops.port_owner(5000) == 4
     assert platform_ops.port_owner(6000) == 6                   # a wildcard listener answers on 127.0.0.1 too
     assert platform_ops.port_owner(7000) is None
@@ -309,8 +309,22 @@ def test_windows_port_owner_is_the_listener_on_loopback(psutil):
 def test_windows_port_owner_ignores_a_listener_whose_process_is_gone(psutil):
     """The TCP table can still name a process for a moment after it was ended."""
     psutil.net_connections = lambda kind: [_conn("127.0.0.1", 5000, "LISTEN", 4)]
-    psutil.pid_exists = lambda pid: False
+    def gone(pid):
+        def cmdline():
+            raise _NoSuchProcess("process PID not found")
+        return types.SimpleNamespace(cmdline=cmdline)
+
+    psutil.Process = gone
     assert platform_ops.port_owner(5000) is None
+
+
+def test_windows_port_owner_keeps_a_listener_it_may_not_read(psutil):
+    def denied(pid):
+        raise _AccessDenied("denied")
+
+    psutil.net_connections = lambda kind: [_conn("127.0.0.1", 5000, "LISTEN", 4)]
+    psutil.Process = denied
+    assert platform_ops.port_owner(5000) == 4
 
 
 def test_windows_cmdline_and_environ_are_space_joined_like_linux(psutil):
