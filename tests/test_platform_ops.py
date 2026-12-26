@@ -461,11 +461,18 @@ def test_every_text_file_is_read_and_written_as_utf8():
     assert not hits, "\n".join(hits)
 
 
-def test_a_passfile_is_read_in_python_and_given_to_libpq_as_the_password(tmp_path):
+def _ours(tmp_path, port=8899):
+    """The embedded cluster's own layout on TCP: pg-password and pg-port side by side."""
+    home = tmp_path / "slopy test" / "Åsa"; home.mkdir(parents=True, exist_ok=True)
+    (home / "pg-port").write_text(f"{port}\n", encoding="utf-8")
+    return home / "pg-password"
+
+
+def test_a_passfile_is_read_in_python_and_given_to_libpq_as_the_password(tmp_path, monkeypatch):
     """libpq on Windows opens a passfile through the ANSI file API, so a path with a letter like Å is not found (CI,
     the store under C:\\Users\\runneradmin\\slopy test\\Åsa). The password is read here instead, in memory only."""
-    home = tmp_path / "slopy test" / "Åsa"; home.mkdir(parents=True)
-    passfile = home / "pg-password"
+    monkeypatch.setattr(platform_ops, "PG_OVER_TCP", True)
+    passfile = _ours(tmp_path)
     passfile.write_text("127.0.0.1:*:*:postgres:s3cr-et_x\n", encoding="utf-8")
     dsn = f"host=127.0.0.1 port=8899 passfile={platform_ops.conninfo_quote(passfile)} password='' user=postgres dbname='e'"
     assert platform_ops.pg_password(dsn) == {"password": "s3cr-et_x"}
@@ -475,8 +482,9 @@ def test_a_passfile_is_read_in_python_and_given_to_libpq_as_the_password(tmp_pat
     assert platform_ops.pg_password(dsn.replace("pg-password", "absent")) == {}              # libpq says why, later
 
 
-def test_a_pg_tool_gets_the_passfile_by_a_relative_name_and_runs_beside_it(tmp_path):
-    passfile = tmp_path / "Åsa" / "pg-password"
+def test_a_pg_tool_gets_the_passfile_by_a_relative_name_and_runs_beside_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(platform_ops, "PG_OVER_TCP", True)
+    passfile = _ours(tmp_path)
     dsn = f"host=127.0.0.1 port=8899 passfile={platform_ops.conninfo_quote(passfile)} password='' user=postgres dbname='e'"
     from psycopg.conninfo import conninfo_to_dict
     conninfo, cwd = platform_ops.pg_tool_conninfo(dsn)
@@ -484,3 +492,85 @@ def test_a_pg_tool_gets_the_passfile_by_a_relative_name_and_runs_beside_it(tmp_p
     assert conninfo_to_dict(conninfo)["dbname"] == "e" and conninfo_to_dict(conninfo)["port"] == "8899"
     socket_dsn = "host='/x/pg' port=5432 user=postgres dbname='e'"
     assert platform_ops.pg_tool_conninfo(socket_dsn) == (socket_dsn, None)                      # unchanged
+
+
+def test_only_the_embedded_cluster_s_own_passfile_is_read_and_only_its_line(tmp_path, monkeypatch):
+    monkeypatch.setattr(platform_ops, "PG_OVER_TCP", True)
+    passfile = _ours(tmp_path)
+    passfile.write_text("# a comment\nother:5432:*:postgres:wrong\n127.0.0.1:*:*:someone:wrong\n"
+                        "127.0.0.1:*:*:postgres:right\n", encoding="utf-8")
+    ours = f"host=127.0.0.1 port=8899 passfile={platform_ops.conninfo_quote(passfile)} password='' user=postgres dbname='e'"
+    assert platform_ops.pg_password(ours) == {"password": "right"}
+    for other in (ours.replace("port=8899", "port=8898"),                     # not our recorded port
+                  ours.replace("host=127.0.0.1", "host=db.example"),          # not loopback
+                  ours.replace("user=postgres", "user=app")):                 # not our role
+        assert platform_ops.pg_password(other) == {} and platform_ops.pg_tool_conninfo(other) == (other, None)
+    elsewhere = tmp_path / "mine" / ".pgpass"; elsewhere.parent.mkdir()
+    elsewhere.write_text("127.0.0.1:*:*:postgres:theirs\n", encoding="utf-8")
+    adopted = f"host=127.0.0.1 port=8899 passfile={platform_ops.conninfo_quote(elsewhere)} user=postgres dbname='e'"
+    assert platform_ops.pg_password(adopted) == {} and platform_ops.pg_tool_conninfo(adopted) == (adopted, None)
+
+
+def test_on_linux_an_adopted_dsn_with_its_own_passfile_is_left_to_libpq(tmp_path, monkeypatch):
+    """An adopted store's [env] DATABASE_URL may name its own passfile: libpq matches it, as before this module."""
+    monkeypatch.setattr(platform_ops, "PG_OVER_TCP", False)
+    passfile = _ours(tmp_path)                                          # even a file laid out like ours
+    passfile.write_text("127.0.0.1:*:*:postgres:x\n", encoding="utf-8")
+    dsn = f"host=127.0.0.1 port=8899 passfile={platform_ops.conninfo_quote(passfile)} user=postgres dbname='e'"
+    assert platform_ops.pg_password(dsn) == {}
+    assert platform_ops.pg_tool_conninfo(dsn) == (dsn, None)
+
+
+def test_restrict_to_owner_is_nothing_on_linux(tmp_path, monkeypatch):
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", False)
+    monkeypatch.setattr(platform_ops.subprocess, "run", lambda *a, **k: pytest.fail("ran a program"))
+    d = tmp_path / "home"; d.mkdir(mode=0o755)
+    before = stat.S_IMODE(d.stat().st_mode)
+    platform_ops.restrict_to_owner(d)
+    assert stat.S_IMODE(d.stat().st_mode) == before
+
+
+def test_restrict_to_owner_on_windows_grants_the_user_s_sid_alone_and_inherited(tmp_path, monkeypatch):
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", True)
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
+    ran = []
+
+    def run(args, **kw):
+        ran.append((args, kw))
+        if args[0].endswith("whoami.exe"):
+            return subprocess.CompletedProcess(args, 0, b'"desk\\\xc3\x85sa \xc3\x96berg","S-1-5-21-1-2-3-1001"\r\n', b"")
+        return subprocess.CompletedProcess(args, 0, b"processed 1 files", b"")
+
+    monkeypatch.setattr(platform_ops.subprocess, "run", run)
+    home = tmp_path / "Åsa home"
+    platform_ops.restrict_to_owner(home)
+    (who, _), (icacls, kw) = ran
+    assert who[0].lower().endswith(r"system32\whoami.exe") and who[1:] == ["/user", "/fo", "csv", "/nh"]
+    assert icacls[0].lower().endswith(r"system32\icacls.exe") and icacls[1] == str(home)
+    assert icacls[2:] == ["/inheritance:r", "/grant:r", "*S-1-5-21-1-2-3-1001:(OI)(CI)F"]
+    assert not kw.get("shell") and home.is_dir()
+
+
+def test_restrict_to_owner_fails_loudly_with_the_path_and_icacls_output(tmp_path, monkeypatch):
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", True)
+
+    def run(args, **kw):
+        if args[0].endswith("whoami.exe"):
+            return subprocess.CompletedProcess(args, 0, b'"d\\u","S-1-5-21-9"\r\n', b"")
+        return subprocess.CompletedProcess(args, 5, b"", b"Access is denied.")
+
+    monkeypatch.setattr(platform_ops.subprocess, "run", run)
+    with pytest.raises(OSError) as e:
+        platform_ops.restrict_to_owner(tmp_path / "h")
+    assert str(tmp_path / "h") in str(e.value) and "Access is denied." in str(e.value)
+
+
+@pytest.mark.skipif(not platform_ops.IS_WINDOWS, reason="the real icacls")
+def test_restrict_to_owner_leaves_no_one_else_on_the_folder_for_real(tmp_path):
+    home = tmp_path / "slopy test" / "Åsa"
+    platform_ops.restrict_to_owner(home)
+    (home / "sub").mkdir(); (home / "sub" / "f").write_text("x")                    # the owner still writes there
+    for target in (home, home / "sub" / "f"):
+        out = subprocess.run([platform_ops._system32("icacls.exe"), str(target)], capture_output=True).stdout
+        aces = out.decode("utf-8", errors="replace").replace(str(target), "")
+        assert not any(who in aces for who in ("Everyone", "Authenticated Users", "BUILTIN\\Users")), aces

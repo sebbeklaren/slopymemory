@@ -309,36 +309,82 @@ def pg_listen_args(pgdata: Path, port: int, passfile: Path) -> tuple[str, str]:
     return options, f"host=127.0.0.1 port={port} passfile={conninfo_quote(passfile)} password=''"
 
 
-def pg_password(conninfo: str) -> dict:
-    """`{"password": ...}` for `psycopg.connect`, read from the conninfo's passfile — in memory, never on a command
-    line or in an environment. libpq on Windows opens a passfile through the ANSI file API, so under a path with a
-    letter like Å it finds nothing (measured): every Python connection passes this instead. `{}` when the conninfo
-    names no passfile (the unix socket, a system Postgres) or it cannot be read: the connection then says why."""
+def _own_passfile(conninfo: str) -> Path | None:
+    """The embedded cluster's passfile when `conninfo` is its own DSN on TCP (127.0.0.1, its role `postgres`, the
+    port recorded beside the passfile in `pg-port`), else None: an adopted store's DSN, a system Postgres, the unix
+    socket, and every DSN on Linux are libpq's to read, exactly as before."""
+    if not PG_OVER_TCP:
+        return None
     try:
         from psycopg.conninfo import conninfo_to_dict
-        passfile = conninfo_to_dict(conninfo).get("passfile")
-        if not passfile:
-            return {}
-        for line in Path(passfile).read_text(encoding="utf-8").splitlines():
-            fields = line.split(":", 4)
-            if len(fields) == 5 and not line.startswith("#"):
-                return {"password": fields[4]}
+        d = conninfo_to_dict(conninfo)
+        passfile = Path(d["passfile"])
+        if passfile.name != "pg-password" or d.get("host") != "127.0.0.1" or d.get("user") != "postgres":
+            return None
+        if (passfile.parent / "pg-port").read_text(encoding="utf-8").strip() != str(d.get("port")):
+            return None
+        return passfile
     except Exception:
+        return None
+
+
+def pg_password(conninfo: str) -> dict:
+    """`{"password": ...}` for `psycopg.connect`, read from the embedded cluster's own passfile — in memory, never on
+    a command line or in an environment. libpq on Windows opens a passfile through the ANSI file API, so under a path
+    with a letter like Å it finds nothing (measured): every Python connection passes this instead. `{}` for any other
+    DSN (see `_own_passfile`) or when the file cannot be read: the connection then says why."""
+    passfile = _own_passfile(conninfo)
+    if passfile is None:
+        return {}
+    try:
+        for line in passfile.read_text(encoding="utf-8").splitlines():
+            fields = line.split(":", 4)                    # our own file: one line, no `\:` escapes (token_urlsafe)
+            if len(fields) == 5 and fields[0] == "127.0.0.1" and fields[3] == "postgres":
+                return {"password": fields[4]}
+    except OSError:
         pass
     return {}
 
 
 def pg_tool_conninfo(conninfo: str) -> tuple[str, Path | None]:
-    """(conninfo, cwd) for a libpq program (pg_dump): a passfile is named relative to the folder it is run in, so
-    its path holds no letter the ANSI API could lose. A conninfo without a passfile comes back as it is."""
-    from psycopg.conninfo import conninfo_to_dict, make_conninfo
-    try:
-        passfile = conninfo_to_dict(conninfo).get("passfile")
-    except Exception:
+    """(conninfo, cwd) for a libpq program (pg_dump): the embedded cluster's own passfile is named relative to the
+    folder it is run in, so its path holds no letter the ANSI API could lose. Any other conninfo comes back as it
+    is, with no cwd."""
+    passfile = _own_passfile(conninfo)
+    if passfile is None:
         return conninfo, None
-    if not passfile:
-        return conninfo, None
-    return make_conninfo(conninfo, passfile=Path(passfile).name), Path(passfile).parent
+    from psycopg.conninfo import make_conninfo
+    return make_conninfo(conninfo, passfile=passfile.name), passfile.parent
+
+
+def _system32(program: str) -> str:
+    """A Windows tool by its full path, never one found first on PATH."""
+    return os.environ.get("SystemRoot", r"C:\Windows").rstrip("\\") + "\\System32\\" + program
+
+
+def restrict_to_owner(folder: Path) -> None:
+    """Make the folder (created if missing) reachable by its user alone, and everything later made in it. Linux:
+    nothing — its files keep their own owner-only modes (0700 data dir, 0600 password), as before. Windows has no such
+    modes, and a home outside the profile (D:\\slopy) may let every local user read new subfolders: there the folder
+    gets an explicit DACL, inheritance from its parent removed, full control for the user's SID only, passed on to
+    every child (OI)(CI). By SID: a user name may hold a space or any letter. OSError with the path and icacls's own
+    words when it cannot be done."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    if not IS_WINDOWS:
+        return
+    who = subprocess.run([_system32("whoami.exe"), "/user", "/fo", "csv", "/nh"], capture_output=True,
+                         stdin=subprocess.DEVNULL, timeout=30)
+    text = who.stdout.decode("utf-8", errors="replace").strip()
+    sid = text.rsplit(",", 1)[-1].strip().strip('"') if who.returncode == 0 else ""
+    if not sid.startswith("S-1-"):
+        raise OSError(f"cannot restrict {folder} to its owner: whoami /user answered "
+                      f"{(text or who.stderr.decode('utf-8', errors='replace')).strip()!r}")
+    done = subprocess.run([_system32("icacls.exe"), str(folder), "/inheritance:r", "/grant:r", f"*{sid}:(OI)(CI)F"],
+                          capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+    if done.returncode != 0:
+        said = (done.stderr + b" " + done.stdout).decode("utf-8", errors="replace").strip()
+        raise OSError(f"cannot restrict {folder} to its owner: icacls exited {done.returncode}: {said}")
 
 
 def required_tools() -> tuple[bool, str]:

@@ -2,8 +2,10 @@
 module runs ONE cluster from them under `paths.embedded_pg_dir()` for a machine without a system Postgres.
 
 - Started on demand (`ensure_running`, before a store server whose `postgres = "embedded"`) with `pg_ctl`, which
-  daemonizes the postmaster: it outlives the launcher and the session that started it, exactly as the store
-  servers do. Stopped only on request (`stop`).
+  daemonizes the postmaster: on Linux it outlives the launcher and the session that started it, exactly as the
+  store servers do. On Windows, under the MCP SDK's client, it was measured ending with the session that started
+  it (the cluster then recovers at its next start; committed saves survive) — the open Windows session-survival
+  item, measured later in the plan. Stopped only on request (`stop`).
 - Linux: no TCP port, ever: the server listens on a unix socket IN the data directory (which initdb makes 0700, so
   only the owner reaches it) — nothing to collide with a system Postgres. The socket file name still carries a port
   number, so it is pinned (a PGPORT in the environment would otherwise rename the socket under us). The cluster's
@@ -11,7 +13,9 @@ module runs ONE cluster from them under `paths.embedded_pg_dir()` for a machine 
 - Windows (`platform_ops.PG_OVER_TCP`; that socket cannot be bound under a non-ASCII path): 127.0.0.1 only, on a
   port from the stores' range recorded in `<home>/pg-port`; `pg_hba.conf` allows nothing but `postgres` from
   127.0.0.1 with scram-sha-256; the password is generated at initdb and kept in `<home>/pg-password` (pgpass
-  format, owner-only), which libpq reads as `passfile` — it is never on a command line, in an environment or a log.
+  format), named as `passfile` in the DSN and read from it in Python (`platform_ops.pg_password`) — never on a
+  command line, in an environment or a log. Owner-only: before it is written the home gets a DACL granting its
+  user alone, inherited by everything in it (`platform_ops.restrict_to_owner`); on Linux the file is mode 0600.
 - The DSN a store's server gets says how to connect (`uri`); everything that connects (the server, the doctor,
   pg_dump, the CLI) takes it from there.
 - The wheel's Python layer (`get_server`) is NOT used: it picks the socket directory itself (the runtime dir when
@@ -196,9 +200,15 @@ class EmbeddedPostgres:
         if not platform_ops.PG_OVER_TCP:
             self._run("initdb", [*common, "--auth=trust", *rest], timeout=120)
             return
+        home = self.pgdata.parent
+        try:                                            # before any secret exists: what is made in it inherits this
+            platform_ops.restrict_to_owner(home)
+        except OSError as e:
+            raise InitRefused(f"embedded Postgres: {e} — see SETUP.md#postgres") from e
+        pwfile = self.pgdata.with_name("pg-password.initdb")
+        pwfile.unlink(missing_ok=True)                  # a killed initdb's
         password = secrets.token_urlsafe(32)
         paths.write_atomic_with_mode(passfile(self.pgdata), f"127.0.0.1:*:*:{ROLE}:{password}\n", 0o600)
-        pwfile = self.pgdata.with_name("pg-password.initdb")
         paths.write_atomic_with_mode(pwfile, f"{password}\n", 0o600)
         try:
             self._run("initdb", [*common, "--auth=scram-sha-256", f"--pwfile={pwfile}", *rest], timeout=120)

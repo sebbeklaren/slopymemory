@@ -462,3 +462,27 @@ def test_every_connection_on_tcp_carries_the_password_read_from_the_passfile(tmp
     (args, kw), = runs
     assert conninfo_to_dict(args[args.index("-d") + 1])["passfile"] == "pg-password" and kw["cwd"] == tmp_home
     assert not any("pw-xyz" in str(a) for a in args) and "pw-xyz" not in str(kw.get("env"))
+
+
+def test_the_home_is_restricted_to_its_owner_before_the_password_is_written(tmp_home, tcp, monkeypatch):
+    """Windows: a home outside the profile may let other local users read new folders; the restriction (an
+    owner-only DACL its children inherit) comes before any secret exists. A stale initdb password file goes first."""
+    tmp_home.mkdir(parents=True, exist_ok=True)
+    (tmp_home / "pg-password.initdb").write_text("stale\n")
+    order = []
+    monkeypatch.setattr(platform_ops, "restrict_to_owner",
+                        lambda folder: order.append(("restrict", folder, (tmp_home / "pg-password").exists())))
+    monkeypatch.setattr(embedded_pg.EmbeddedPostgres, "_run",
+                        lambda self, tool, args, timeout: order.append(("run", tool)) or self.pgdata.mkdir() or "")
+    embedded_pg.EmbeddedPostgres(tmp_home / "pg")._initdb()
+    assert order[0] == ("restrict", tmp_home, False) and order[1] == ("run", "initdb")
+    assert not (tmp_home / "pg-password.initdb").exists()
+
+
+def test_a_home_that_cannot_be_restricted_refuses_the_cluster_naming_why(tmp_home, tcp, monkeypatch):
+    def refuse(folder): raise OSError(f"cannot restrict {folder} to its owner: icacls exited 5: Access is denied.")
+    monkeypatch.setattr(platform_ops, "restrict_to_owner", refuse)
+    with pytest.raises(provision.InitRefused) as e:
+        embedded_pg.EmbeddedPostgres(tmp_home / "pg")._initdb()
+    assert "Access is denied." in str(e.value) and "SETUP.md#postgres" in str(e.value)
+    assert not (tmp_home / "pg-password").exists()

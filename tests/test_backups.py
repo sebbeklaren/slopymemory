@@ -184,3 +184,16 @@ def test_a_folder_that_is_not_a_major_number_is_ignored(tmp_home, free_port, tmp
     run = FakeRun()
     backups.dump(st, run=run)
     assert os.path.normcase(run.calls[0][0][0]) == os.path.normcase(fake_pg_dump)   # which() upper-cases .CMD
+
+
+@pytest.mark.parametrize("tcp", [False, True])
+def test_an_adopted_dsn_with_its_own_passfile_reaches_pg_dump_as_it_is(tmp_home, free_port, pg_dump_on_path, monkeypatch, tcp):
+    """Only the embedded cluster's own DSN on TCP is rewritten for pg_dump; an adopted store's is libpq's to read."""
+    monkeypatch.setattr(platform_ops, "PG_OVER_TCP", tcp)
+    dsn = f"host=127.0.0.1 port=5433 passfile='{tmp_home}/elsewhere/.pgpass' user=app dbname=app"
+    st = Store(name="s", dialect="coding", port=free_port, database="s_db", postgres="system", env={"DATABASE_URL": dsn})
+    st.save()
+    run = FakeRun()
+    backups.dump(st, run=run)
+    cmd, kw = run.calls[0]
+    assert cmd[-2:] == ["-d", dsn] and "cwd" not in kw

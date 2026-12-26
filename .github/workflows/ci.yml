@@ -116,6 +116,15 @@ jobs:
           .venv\Scripts\python scripts\e2e_stdio.py --project "$env:RUNNER_TEMP\proj"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if (-not (Select-String -Quiet -Pattern 'postgres = "embedded"' "$env:SLOPYMEM_HOME\stores\proj\store.toml")) { Write-Output "the store is not on the embedded Postgres"; exit 1 }
+      - name: the home, the password and the data are the user's alone
+        run: |
+          foreach ($t in @("$env:SLOPYMEM_HOME", "$env:SLOPYMEM_HOME\pg-password", "$env:SLOPYMEM_HOME\pg", "$env:SLOPYMEM_HOME\pg\pg_hba.conf")) {
+            $acl = icacls $t | Out-String
+            if ($LASTEXITCODE) { Write-Output "icacls $t failed: $acl"; exit 1 }
+            Write-Output "icacls: $acl"
+            if ($acl -match "Everyone|Authenticated Users|BUILTIN\\Users") { Write-Output "FAIL: others can reach $t"; exit 1 }
+          }
+          Write-Output "owner-only: no Everyone, Authenticated Users or BUILTIN\Users on the home, pg-password, pg or pg_hba.conf"
       - name: stop the store and its Postgres, start them, and a new session brings a save back
         # The first session's end may take the server and the cluster with it (the MCP SDK's Windows client; measured
         # later in the plan), so both are started here from this shell first: then `stop` and the clean pg_ctl stop
