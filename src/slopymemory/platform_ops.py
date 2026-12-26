@@ -309,6 +309,38 @@ def pg_listen_args(pgdata: Path, port: int, passfile: Path) -> tuple[str, str]:
     return options, f"host=127.0.0.1 port={port} passfile={conninfo_quote(passfile)} password=''"
 
 
+def pg_password(conninfo: str) -> dict:
+    """`{"password": ...}` for `psycopg.connect`, read from the conninfo's passfile — in memory, never on a command
+    line or in an environment. libpq on Windows opens a passfile through the ANSI file API, so under a path with a
+    letter like Å it finds nothing (measured): every Python connection passes this instead. `{}` when the conninfo
+    names no passfile (the unix socket, a system Postgres) or it cannot be read: the connection then says why."""
+    try:
+        from psycopg.conninfo import conninfo_to_dict
+        passfile = conninfo_to_dict(conninfo).get("passfile")
+        if not passfile:
+            return {}
+        for line in Path(passfile).read_text(encoding="utf-8").splitlines():
+            fields = line.split(":", 4)
+            if len(fields) == 5 and not line.startswith("#"):
+                return {"password": fields[4]}
+    except Exception:
+        pass
+    return {}
+
+
+def pg_tool_conninfo(conninfo: str) -> tuple[str, Path | None]:
+    """(conninfo, cwd) for a libpq program (pg_dump): a passfile is named relative to the folder it is run in, so
+    its path holds no letter the ANSI API could lose. A conninfo without a passfile comes back as it is."""
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+    try:
+        passfile = conninfo_to_dict(conninfo).get("passfile")
+    except Exception:
+        return conninfo, None
+    if not passfile:
+        return conninfo, None
+    return make_conninfo(conninfo, passfile=Path(passfile).name), Path(passfile).parent
+
+
 def required_tools() -> tuple[bool, str]:
     """The system tools the package shells out to and cannot do without. Linux: `ss` (iproute2), which finds the
     process that holds a store's port — `slopymem stop`, `remove`, and the doctor's servers check. Windows: none."""

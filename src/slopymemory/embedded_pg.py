@@ -123,6 +123,7 @@ class EmbeddedPostgres:
 
     def __init__(self, pgdata: Path) -> None:
         self.pgdata = Path(pgdata)
+        self.last_answer = ""
 
     def socket_file(self) -> Path:
         return self.pgdata / f".s.PGSQL.{PORT}"
@@ -170,9 +171,10 @@ class EmbeddedPostgres:
         elif not self.socket_file().exists():
             return False
         try:
-            with psycopg.connect(self.uri(), connect_timeout=5):
+            with psycopg.connect(self.uri(), connect_timeout=5, **platform_ops.pg_password(self.uri())):
                 return True
-        except psycopg.OperationalError:
+        except psycopg.OperationalError as e:
+            self.last_answer = str(e).strip()                  # for "started but does not answer"
             return False
 
     def _refuse_long_socket_path(self) -> None:
@@ -250,7 +252,8 @@ class EmbeddedPostgres:
                 self._initdb()
             self._start()
             if not self.is_running():
-                raise InitRefused(f"the embedded Postgres started but does not answer on {self._where()} — "
+                raise InitRefused(f"the embedded Postgres started but does not answer on {self._where()}"
+                                  f"{': ' + self.last_answer if self.last_answer else ''} — "
                                   f"log: {self.log_file()} — see SETUP.md#postgres")
 
     def _process_exists(self) -> bool:
@@ -288,7 +291,8 @@ class EmbeddedPostgres:
         """A connection to the cluster, starting it when it is down: every protocol method is about to act."""
         self.ensure_running()
         try:
-            return psycopg.connect(self.uri(database), autocommit=True, connect_timeout=10)
+            return psycopg.connect(self.uri(database), autocommit=True, connect_timeout=10,
+                                   **platform_ops.pg_password(self.uri(database)))
         except psycopg.OperationalError as e:
             raise InitRefused(f"embedded Postgres: {str(e).strip()} — log: {self.log_file()} — see SETUP.md#postgres") from e
 

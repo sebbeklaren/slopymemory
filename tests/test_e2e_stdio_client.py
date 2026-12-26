@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 from slopymemory import server, platform_ops
 from slopymemory.store import Store
+from portable import task_gap
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
 import e2e_stdio as e2e  # noqa: E402
@@ -133,6 +134,8 @@ def test_run_saves_twelve_and_gets_the_text_back(canned_store, capfd):
     assert out.rstrip().splitlines()[-1].startswith("e2e: ok")
 
 
+@task_gap("the fake's memories live in its process, and under the MCP SDK's Windows client the server does not outlive "
+          "the first session (measured later in the plan)")
 def test_a_second_session_retrieves_only_and_gets_the_text_back(canned_store, capfd):
     """After `slopymem stop` and `start` (CI): a new session on the store that exists — no init, no saves."""
     assert e2e.run(canned_store, LAUNCHER) == 0

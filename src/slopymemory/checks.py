@@ -398,7 +398,8 @@ def _postgres_version(st) -> str | None:
     cannot be reached (the report says so)."""
     import psycopg
     try:
-        with psycopg.connect(st.server_env()["DATABASE_URL"], connect_timeout=3) as conn:
+        dsn = st.server_env()["DATABASE_URL"]
+        with psycopg.connect(dsn, connect_timeout=3, **platform_ops.pg_password(dsn)) as conn:
             return conn.execute("SHOW server_version").fetchone()[0].split()[0]
     except Exception:
         return None

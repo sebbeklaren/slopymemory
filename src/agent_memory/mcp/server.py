@@ -28,6 +28,7 @@ from agent_memory.guard import find_secret_in_save, kind_in_field, refusal_messa
 from agent_memory.mcp import handlers
 from agent_memory.spaces import store as m3
 from agent_memory.spaces.live_store_state import LiveStore
+from slopymemory import platform_ops
 from agent_memory.store import db
 
 mcp = MCPServer("memory")
@@ -54,7 +55,8 @@ def _connect() -> psycopg.Connection:
     # connection and then stalls — either way the call ends in an OperationalError and the save answers `held`.
     conn = psycopg.connect(settings.database_url, autocommit=True, connect_timeout=3,
                            options="-c statement_timeout=15000", keepalives=1, keepalives_idle=5,
-                           keepalives_interval=2, keepalives_count=3)
+                           keepalives_interval=2, keepalives_count=3,
+                           **platform_ops.pg_password(settings.database_url))   # a passfile, read in Python (Windows)
     try:
         register_vector(conn)
         if not _state["schema_ready"]:

@@ -422,3 +422,43 @@ def test_on_tcp_the_backup_and_the_doctor_connect_with_the_passfile(tmp_home, tc
     finally:
         epg.stop()
     assert _postmasters_for(tmp_home / "pg") == []
+
+
+def test_every_connection_on_tcp_carries_the_password_read_from_the_passfile(tmp_home, tcp, monkeypatch):
+    """Not left to libpq's own passfile reading, which on Windows loses a non-ASCII path: the server, the CLI, the
+    doctor and the cluster's own checks pass the password in memory; pg_dump gets the passfile by a relative name."""
+    from slopymemory import backups, checks, cli
+    from agent_memory.mcp import server as substrate
+    tmp_home.mkdir(parents=True, exist_ok=True)
+    (tmp_home / "pg-port").write_text("8899\n", encoding="utf-8")
+    (tmp_home / "pg-password").write_text("127.0.0.1:*:*:postgres:pw-xyz\n", encoding="utf-8")
+    st = Store(name="w", dialect="coding", port=8790, database="w_memory", postgres="embedded")
+    dsn = st.server_env()["DATABASE_URL"]
+    seen = []
+
+    def connect(conninfo, **kw):
+        seen.append((conninfo, kw.get("password")))
+        raise psycopg.OperationalError("stand-in: no server")
+
+    monkeypatch.setattr(psycopg, "connect", connect)
+    import dataclasses
+    monkeypatch.setattr(substrate, "settings", dataclasses.replace(substrate.settings, database_url=dsn))
+    epg = embedded_pg.EmbeddedPostgres(tmp_home / "pg")
+    (tmp_home / "pg").mkdir(); (tmp_home / "pg" / "PG_VERSION").write_text("18\n")
+    assert epg.is_running() is False
+    with pytest.raises(psycopg.OperationalError):
+        cli.read_memories(st)
+    assert checks._postgres_version(st) is None
+    with pytest.raises(psycopg.OperationalError):
+        substrate._connect()
+    monkeypatch.setattr(epg, "ensure_running", lambda: None)
+    with pytest.raises(provision.InitRefused):
+        epg.database_exists("w_memory")
+    assert len(seen) == 5 and all(pw == "pw-xyz" for _, pw in seen), seen
+    runs = []
+    monkeypatch.setattr(backups, "_binary", lambda store: "pg_dump")
+    with pytest.raises(backups.BackupFailed):
+        backups.dump(st, run=lambda args, **kw: (runs.append((args, kw)), subprocess.CompletedProcess(args, 1, "", "x"))[1])
+    (args, kw), = runs
+    assert conninfo_to_dict(args[args.index("-d") + 1])["passfile"] == "pg-password" and kw["cwd"] == tmp_home
+    assert not any("pw-xyz" in str(a) for a in args) and "pw-xyz" not in str(kw.get("env"))

@@ -459,3 +459,28 @@ def test_every_text_file_is_read_and_written_as_utf8():
     hits = [f"{f.relative_to(src)}:{line}" for f in sorted(src.rglob("*.py"))
             for line in text_file_hits(f.read_text(encoding="utf-8"))]
     assert not hits, "\n".join(hits)
+
+
+def test_a_passfile_is_read_in_python_and_given_to_libpq_as_the_password(tmp_path):
+    """libpq on Windows opens a passfile through the ANSI file API, so a path with a letter like Å is not found (CI,
+    the store under C:\\Users\\runneradmin\\slopy test\\Åsa). The password is read here instead, in memory only."""
+    home = tmp_path / "slopy test" / "Åsa"; home.mkdir(parents=True)
+    passfile = home / "pg-password"
+    passfile.write_text("127.0.0.1:*:*:postgres:s3cr-et_x\n", encoding="utf-8")
+    dsn = f"host=127.0.0.1 port=8899 passfile={platform_ops.conninfo_quote(passfile)} password='' user=postgres dbname='e'"
+    assert platform_ops.pg_password(dsn) == {"password": "s3cr-et_x"}
+    assert platform_ops.pg_password("host='/x/pg' port=5432 user=postgres dbname='e'") == {}     # the unix socket
+    assert platform_ops.pg_password("postgresql:///e_memory") == {}
+    assert platform_ops.pg_password("not a = 'conninfo") == {}                               # psycopg says why, later
+    assert platform_ops.pg_password(dsn.replace("pg-password", "absent")) == {}              # libpq says why, later
+
+
+def test_a_pg_tool_gets_the_passfile_by_a_relative_name_and_runs_beside_it(tmp_path):
+    passfile = tmp_path / "Åsa" / "pg-password"
+    dsn = f"host=127.0.0.1 port=8899 passfile={platform_ops.conninfo_quote(passfile)} password='' user=postgres dbname='e'"
+    from psycopg.conninfo import conninfo_to_dict
+    conninfo, cwd = platform_ops.pg_tool_conninfo(dsn)
+    assert cwd == passfile.parent and conninfo_to_dict(conninfo)["passfile"] == "pg-password"
+    assert conninfo_to_dict(conninfo)["dbname"] == "e" and conninfo_to_dict(conninfo)["port"] == "8899"
+    socket_dsn = "host='/x/pg' port=5432 user=postgres dbname='e'"
+    assert platform_ops.pg_tool_conninfo(socket_dsn) == (socket_dsn, None)                      # unchanged
