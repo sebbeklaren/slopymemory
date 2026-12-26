@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from slopymemory import paths, platform_ops
+from slopymemory import paths, platform_ops, updates
 
 linux_only = pytest.mark.skipif(sys.platform == "win32", reason="the Linux branch")
 BREAKAWAY = 0x01000000
@@ -69,6 +69,55 @@ def test_windows_lock_takes_byte_0_waits_while_held_and_releases_it(tmp_path, wi
     with platform_ops.locked(tmp_path / "x.lock") as held:
         assert held is True
     assert calls == [("nb", 1, 0), ("nb", 1, 0), ("un", 1, 0)]
+
+
+@linux_only
+def test_a_new_lock_file_gets_the_asked_mode(tmp_path):
+    before = os.umask(0o022)
+    try:
+        with platform_ops.locked(tmp_path / "x.lock", mode=0o600):
+            pass
+    finally:
+        os.umask(before)
+    assert stat.S_IMODE((tmp_path / "x.lock").stat().st_mode) == 0o600
+
+
+def test_a_failing_unlock_does_not_replace_the_bodys_error(tmp_path, monkeypatch):
+    def unlock(fd):
+        raise OSError("unlock failed")
+
+    monkeypatch.setattr(platform_ops, "_unlock", unlock)
+    with pytest.raises(ValueError, match="from the body"):
+        with platform_ops.locked(tmp_path / "x.lock"):
+            raise ValueError("from the body")
+
+
+def test_hold_yields_false_when_the_lock_file_cannot_be_opened(tmp_home):
+    (tmp_home / "a.lock").mkdir(parents=True)
+    with updates._hold(tmp_home / "a.lock") as held:
+        assert held is False
+
+
+def test_hold_yields_false_when_taking_the_lock_raises(tmp_home, monkeypatch):
+    class Refused:
+        def __enter__(self):
+            raise PermissionError(13, "gone between two looks")
+
+        def __exit__(self, *a):
+            return False
+
+    tmp_home.mkdir(parents=True)
+    monkeypatch.setattr(platform_ops, "locked", lambda *a, **kw: Refused())
+    with updates._hold(tmp_home / "a.lock") as held:
+        assert held is False
+
+
+def test_hold_lets_the_bodys_error_through(tmp_home):
+    tmp_home.mkdir(parents=True)
+    with pytest.raises(OSError, match="from the body"):
+        with updates._hold(tmp_home / "a.lock") as held:
+            assert held is True
+            raise OSError("from the body")
 
 
 @linux_only
@@ -134,6 +183,7 @@ def test_venv_layout_on_each_system(monkeypatch, tmp_home, is_windows, bin_name,
     assert platform_ops.exe("python") == python
     assert platform_ops.site_packages(Path("v")) == Path(packages)
     assert paths.venv_python() == tmp_home / "venv" / bin_name / python
+    assert platform_ops.venv_program(Path("v"), "python") == Path("v") / bin_name / python
 
 
 @linux_only
@@ -151,10 +201,20 @@ def test_set_owner_only_does_nothing_on_windows(windows, monkeypatch):
     platform_ops.set_owner_only(-1, 0o600)
 
 
+# What only platform_ops may say: locking, owner-only modes, detaching, and the layout of a venv.
+LINUX_SHAPES = re.compile(r'''^\s*import\s+[\w., ]*\bfcntl\b|^\s*from\s+fcntl\s+import\b|^\s*from\s+os\s+import\b.*\bfchmod\b'''
+                          r'''|\bos\.fchmod\b|\bfchmod\(|\bstart_new_session\b'''
+                          r'''|venv"? / "bin"|"bin" / "(?:python|slopymem)|venv/bin/|venv/lib/''', re.M)
+
+
+@pytest.mark.parametrize("line", ["import fcntl", "import os, fcntl", "    import fcntl as f", "from fcntl import flock",
+                                  "from os import path, fchmod", "fchmod(fd, 0o600)", "os.fchmod(fd, mode)"])
+def test_the_guard_sees_every_spelling(line):
+    assert LINUX_SHAPES.search(line)
+
+
 def test_only_platform_ops_locks_detaches_or_builds_venv_paths():
     src = Path(__file__).resolve().parents[1] / "src"
-    shapes = re.compile(r'^\s*(?:import|from) fcntl|os\.fchmod|start_new_session|venv"? / "bin"'
-                        r'|"bin" / "(?:python|slopymem)|venv/bin/|venv/lib/', re.M)
     hits = [f"{f.relative_to(src)}: {m.group(0).strip()}" for f in sorted(src.rglob("*.py"))
-            if f.name != "platform_ops.py" for m in shapes.finditer(f.read_text())]
+            if f.name != "platform_ops.py" for m in LINUX_SHAPES.finditer(f.read_text())]
     assert not hits, "\n".join(hits)

@@ -170,12 +170,11 @@ def _hold(path: Path):
     if not paths.home().is_dir():
         yield False
         return
-    try:
-        os.close(os.open(path, os.O_RDWR | os.O_CREAT, 0o600))     # created owner-only, before it is locked
-    except OSError:
-        yield False
-        return
-    with platform_ops.locked(path, blocking=False) as held:
+    with contextlib.ExitStack() as release:
+        try:                                    # only the taking: an error from the caller's block is the caller's
+            held = release.enter_context(platform_ops.locked(path, blocking=False, mode=0o600))
+        except OSError:
+            held = False
         yield held
 
 
@@ -255,7 +254,8 @@ def refresh(now: float | None = None, run=subprocess.run) -> dict:
     latest, error = None, None
     try:
         # Never a prompt: no terminal, no ssh question, no credential helper asking — a background check that
-        # needs one simply fails. Its own group, so a timeout's kill takes ssh with it.
+        # needs one simply fails. Its own group/session (no controlling
+        # terminal on Linux), so ssh cannot ask there either.
         out = run(["git", "ls-remote", "--tags", "--refs", info["remote"]], capture_output=True, text=True,
                   timeout=TIMEOUT_S, stdin=subprocess.DEVNULL, **platform_ops.own_group_kwargs(),
                   env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes"})

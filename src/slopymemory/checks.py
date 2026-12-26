@@ -467,7 +467,7 @@ def _local_paths(roots: list[Path] | None = None) -> Finding:
 
 
 _VENV = Path("~/.slopymemory/venv")
-_PY = (platform_ops.venv_bin(_VENV) / platform_ops.exe("python")).as_posix()
+_PY = platform_ops.venv_program(_VENV, "python").as_posix()
 _PACKAGES = platform_ops.site_packages(_VENV).as_posix()
 _PG_CTL = f"{_PACKAGES}/embedded_postgres/pginstall/bin/{platform_ops.exe('pg_ctl')}"
 

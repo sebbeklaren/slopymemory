@@ -16,19 +16,20 @@ IS_WINDOWS = sys.platform == "win32"
 
 
 @contextlib.contextmanager
-def locked(path: Path, *, shared: bool = False, blocking: bool = True):
+def locked(path: Path, *, shared: bool = False, blocking: bool = True, mode: int = 0o666):
     """Hold a lock on the file for the `with` block: yields True when held; with `blocking=False`, yields False
-    instead of waiting while someone else holds it. An exclusive lock creates the file; a shared one only reads an
-    existing file, so asking "is anyone writing?" never creates anything. A file that cannot be opened raises
-    OSError — that is not "held"."""
-    fd = os.open(path, os.O_RDONLY if shared else os.O_RDWR | os.O_CREAT, 0o666)
+    instead of waiting while someone else holds it. An exclusive lock creates the file (with `mode`, less the umask);
+    a shared one only reads an existing file, so asking "is anyone writing?" never creates anything. A file that
+    cannot be opened raises OSError — that is not "held"."""
+    fd = os.open(path, os.O_RDONLY if shared else os.O_RDWR | os.O_CREAT, mode)
     try:
         held = _lock(fd, shared, blocking)
         try:
             yield held
         finally:
             if held:
-                _unlock(fd)
+                with contextlib.suppress(OSError):      # closing releases it; the body's own error must get out
+                    _unlock(fd)
     finally:
         os.close(fd)
 
@@ -71,8 +72,9 @@ def _unlock(fd: int) -> None:
 
 
 def own_group_kwargs() -> dict:
-    """Popen kwargs for a child in a process group of its own that we still wait for: a kill on timeout takes its
-    children with it."""
+    """Popen kwargs for a child we still wait for that must not prompt. Linux: a session of its own, so it (and the
+    ssh it starts) has no controlling terminal to ask on. Windows: a process group of its own, which keeps our
+    console's Ctrl+C from it; a group alone does not take the console away."""
     if IS_WINDOWS:
         return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
     return {"start_new_session": True}
@@ -117,6 +119,11 @@ def venv_bin(venv: Path) -> Path:
 def exe(name: str) -> str:
     """A program's file name."""
     return f"{name}.exe" if IS_WINDOWS else name
+
+
+def venv_program(venv: Path, name: str) -> Path:
+    """A program of a venv, by its path."""
+    return venv_bin(venv) / exe(name)
 
 
 def site_packages(venv: Path) -> Path:

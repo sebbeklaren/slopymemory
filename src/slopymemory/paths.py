@@ -54,7 +54,7 @@ def embedded_pg_dir() -> Path:
 def venv_python() -> Path:
     """The interpreter the store servers run under (the slopymemory venv)."""
     return Path(os.environ.get("SLOPYMEM_PYTHON",
-                               platform_ops.venv_bin(home() / "venv") / platform_ops.exe("python"))).expanduser()
+                               platform_ops.venv_program(home() / "venv", "python"))).expanduser()
 
 
 class ConfigError(RuntimeError):

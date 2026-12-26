@@ -22,7 +22,7 @@ def _ours(link: Path) -> bool:
         return False
     t = Path(os.readlink(link))
     venv = t.parent.parent
-    return venv.name == "venv" and t == platform_ops.venv_bin(venv) / platform_ops.exe(NAME)
+    return venv.name == "venv" and t == platform_ops.venv_program(venv, NAME)
 
 
 def state(bin: Path, target: Path) -> str:

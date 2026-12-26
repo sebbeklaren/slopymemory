@@ -762,7 +762,7 @@ def cmd_uninstall(a) -> int:
     offer_files = [(h, h.instructions_file()) for h in harnesses.KNOWN if h.instructions_file is not None
                    and harnesses.offer_line_state(h.instructions_file(), h.offer_line) != "absent"]
     from . import command_link as cl
-    link_bin, link_target = cl.bin_dir(), platform_ops.venv_bin(venv) / platform_ops.exe("slopymem")
+    link_bin, link_target = cl.bin_dir(), platform_ops.venv_program(venv, "slopymem")
     has_link = cl.state(link_bin, link_target) == "present"
     from .harnesses import claude_hook
     hook_files = [(h, h.session_hook()) for h in harnesses.KNOWN if h.session_hook is not None
