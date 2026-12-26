@@ -194,19 +194,8 @@ def wait_for_update(timeout_s: float = 60) -> bool:
 
 
 def launchers_alive(exclude: set[int]) -> list[int]:
-    """Pids running a launcher (`slopymem-mcp` or `-m slopymemory.launcher`), read from /proc; unreadable ones skipped."""
-    found = []
-    for d in Path("/proc").iterdir():
-        if not d.name.isdigit() or int(d.name) in exclude:
-            continue
-        try:
-            argv = (d / "cmdline").read_bytes().decode(errors="replace").split("\0")
-        except OSError:
-            continue
-        pair = any(a == "-m" and b == "slopymemory.launcher" for a, b in zip(argv, argv[1:]))
-        if pair or any(a == "slopymem-mcp" or a.endswith("/slopymem-mcp") for a in argv):
-            found.append(int(d.name))
-    return found
+    """Pids running a launcher (`platform_ops.launcher_pids`)."""
+    return platform_ops.launcher_pids(exclude)
 
 
 def manual_blocker(changelog: str, old: str, new: str) -> str | None:

@@ -1,12 +1,17 @@
 """What Linux and Windows do differently: file locks, how a child process is started, where a venv keeps its
-programs and packages, owner-only file modes. The other modules ask here, so there is one place to read.
+programs and packages, owner-only file modes, and how processes and port owners are found and stopped. The other
+modules ask here, so there is one place to read.
 
-Standard library only: `install.sh --plan` imports it on a bare interpreter. Everything that exists on Windows only
-(`msvcrt`, the `subprocess` creation flags) is referenced inside its Windows branch, so importing never fails."""
+Standard library only at module level: `install.sh --plan` imports it on a bare interpreter. Everything that exists
+on Windows only (`msvcrt`, `psutil`, the `subprocess` creation flags) is referenced inside its Windows branch, so
+importing never fails."""
 from __future__ import annotations
 
 import contextlib
 import os
+import re
+import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -136,3 +141,110 @@ def set_owner_only(fd: int, mode: int) -> None:
     modes, and the user's profile folder, where the home lives, is private by its ACLs."""
     if not IS_WINDOWS:
         os.fchmod(fd, mode)
+
+
+def port_owner(port: int) -> int | None:
+    """The pid listening on the port. Linux: as `ss` shows it — only for the caller's own processes."""
+    if IS_WINDOWS:
+        import psutil
+        listening = {c.laddr.ip: c.pid for c in psutil.net_connections(kind="tcp4")
+                     if c.status == psutil.CONN_LISTEN and c.laddr.port == port}
+        return listening.get("127.0.0.1") or listening.get("0.0.0.0")       # a wildcard listener answers there too
+    try:
+        out = subprocess.run(["ss", "-ltnp"], capture_output=True, text=True, check=False).stdout
+    except FileNotFoundError:
+        raise RuntimeError("ss not found — install iproute2 — see SETUP.md#servers") from None
+    for line in out.splitlines():
+        if f":{port} " in line and "pid=" in line:
+            return int(line.split("pid=")[1].split(",")[0])
+    return None
+
+
+def cmdline(pid: int) -> str:
+    """The process's command line, each argument followed by a space; "(unreadable: …)" when it cannot be read."""
+    if IS_WINDOWS:
+        import psutil
+        try:
+            return "".join(f"{a} " for a in psutil.Process(pid).cmdline())
+        except (psutil.Error, OSError) as e:
+            return f"(unreadable: {e})"
+    return _proc(pid, "cmdline")
+
+
+def environ(pid: int) -> str:
+    """The process's environment as NAME=value, each followed by a space; "(unreadable: …)" when it cannot be read."""
+    if IS_WINDOWS:
+        import psutil
+        try:
+            return "".join(f"{k}={v} " for k, v in psutil.Process(pid).environ().items())
+        except (psutil.Error, OSError) as e:
+            return f"(unreadable: {e})"
+    return _proc(pid, "environ")
+
+
+def _proc(pid: int, what: str) -> str:
+    try:
+        return Path(f"/proc/{pid}/{what}").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+    except OSError as e:
+        return f"(unreadable: {e})"
+
+
+def launcher_pids(exclude: set[int]) -> list[int]:
+    """Pids running a launcher (`slopymem-mcp` or `-m slopymemory.launcher`); unreadable ones skipped."""
+    if IS_WINDOWS:
+        import psutil
+        running = ((p.info["pid"], p.info["cmdline"] or []) for p in psutil.process_iter(["pid", "cmdline"]))
+    else:
+        running = _proc_argvs()
+    found = []
+    for pid, argv in running:
+        if pid in exclude:
+            continue
+        pair = any(a == "-m" and b == "slopymemory.launcher" for a, b in zip(argv, argv[1:]))
+        if pair or any(_is_launcher_program(a) for a in argv):
+            found.append(pid)
+    return found
+
+
+def _proc_argvs():
+    for d in Path("/proc").iterdir():
+        if not d.name.isdigit():
+            continue
+        try:
+            argv = (d / "cmdline").read_bytes().decode(errors="replace").split("\0")
+        except OSError:
+            continue
+        yield int(d.name), argv
+
+
+def _is_launcher_program(arg: str) -> bool:
+    if IS_WINDOWS:
+        # the .exe shim, and the python it starts with the shim's path as its script; names ignore case there
+        return re.split(r"[\\/]", arg)[-1].lower() in ("slopymem-mcp", "slopymem-mcp.exe")
+    return arg == "slopymem-mcp" or arg.endswith("/slopymem-mcp")
+
+
+def stop_process(pid: int) -> None:
+    """Ask the process to stop (SIGTERM). Windows has no such request for a process without a console, so there it
+    is ended at once (TerminateProcess). ProcessLookupError when it is gone, PermissionError when it is not ours."""
+    if not IS_WINDOWS:
+        os.kill(pid, signal.SIGTERM)
+        return
+    import psutil
+    try:
+        psutil.Process(pid).terminate()
+    except psutil.NoSuchProcess as e:
+        raise ProcessLookupError(str(e)) from e
+    except psutil.AccessDenied as e:
+        raise PermissionError(str(e)) from e
+
+
+def required_tools() -> tuple[bool, str]:
+    """The system tools the package shells out to and cannot do without. Linux: `ss` (iproute2), which finds the
+    process that holds a store's port — `slopymem stop`, `remove`, and the doctor's servers check. Windows: none."""
+    if IS_WINDOWS:
+        return True, "no system tools needed"
+    if shutil.which("ss") is None:
+        return False, ("ss not found — slopymem uses it (from iproute2) to find the process on a store's port: `slopymem stop`, "
+                       "`remove` and the doctor's servers check. Install iproute2 (e.g. apt install iproute2) and re-run — see SETUP.md#servers")
+    return True, f"ss (iproute2): {shutil.which('ss')}"

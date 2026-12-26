@@ -2,9 +2,14 @@
 are driven by patching IS_WINDOWS and standing in for the constants and `msvcrt` that exist only there."""
 import os
 import re
+import shutil
+import signal
+import socket
 import stat
 import subprocess
 import sys
+import time
+import tomllib
 import types
 from pathlib import Path
 
@@ -201,19 +206,169 @@ def test_set_owner_only_does_nothing_on_windows(windows, monkeypatch):
     platform_ops.set_owner_only(-1, 0o600)
 
 
-# What only platform_ops may say: locking, owner-only modes, detaching, and the layout of a venv.
+def _sleeper(*argv):
+    return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", *argv])
+
+
+def test_port_owner_finds_this_process_listening(free_port):
+    assert platform_ops.port_owner(free_port) is None
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", free_port))
+        s.listen()
+        assert platform_ops.port_owner(free_port) == os.getpid()
+
+
+def test_cmdline_of_this_process_names_pytest():
+    assert "pytest" in platform_ops.cmdline(os.getpid())
+
+
+@linux_only
+def test_environ_of_a_child_is_space_joined_and_a_gone_process_is_unreadable(monkeypatch):
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], env={"AM_MCP_PORT": "1234"})
+    try:
+        for _ in range(50):                             # it can read empty for a moment right after the spawn
+            if platform_ops.environ(child.pid):
+                break
+            time.sleep(0.1)
+        assert "AM_MCP_PORT=1234 " in platform_ops.environ(child.pid)
+    finally:
+        child.kill()
+        child.wait()
+    assert platform_ops.environ(child.pid).startswith("(unreadable: ")
+    assert platform_ops.cmdline(child.pid).startswith("(unreadable: ")
+
+
+def test_launcher_pids_finds_a_fake_launcher():
+    a, b = _sleeper("slopymem-mcp"), _sleeper("unrelated")
+    try:
+        time.sleep(0.3)
+        found = platform_ops.launcher_pids(set())
+        assert a.pid in found and b.pid not in found
+        assert a.pid not in platform_ops.launcher_pids({a.pid})
+    finally:
+        for p in (a, b):
+            p.kill()
+            p.wait()
+
+
+@linux_only
+def test_stop_process_on_linux_sends_sigterm():
+    child = _sleeper()
+    platform_ops.stop_process(child.pid)
+    assert child.wait(5) == -signal.SIGTERM
+
+
+@linux_only
+def test_required_tools_on_linux_is_ss(monkeypatch):
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+    assert platform_ops.required_tools() == (True, "ss (iproute2): /usr/bin/ss")
+
+
+def test_required_tools_on_windows_needs_nothing(windows, monkeypatch):
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    assert platform_ops.required_tools() == (True, "no system tools needed")
+
+
+class _FakePsutilError(Exception):
+    pass
+
+
+class _NoSuchProcess(_FakePsutilError):
+    pass
+
+
+class _AccessDenied(_FakePsutilError):
+    pass
+
+
+@pytest.fixture
+def psutil(windows, monkeypatch):
+    """A stand-in for psutil, which only a Windows install has."""
+    fake = types.SimpleNamespace(Error=_FakePsutilError, NoSuchProcess=_NoSuchProcess, AccessDenied=_AccessDenied,
+                                 CONN_LISTEN="LISTEN")
+    monkeypatch.setitem(sys.modules, "psutil", fake)
+    return fake
+
+
+def _conn(ip, port, status, pid):
+    return types.SimpleNamespace(laddr=types.SimpleNamespace(ip=ip, port=port), status=status, pid=pid)
+
+
+def test_windows_port_owner_is_the_listener_on_loopback(psutil):
+    conns = [_conn("127.0.0.1", 5000, "ESTABLISHED", 1), _conn("192.168.0.2", 5000, "LISTEN", 2),
+             _conn("0.0.0.0", 5000, "LISTEN", 3), _conn("127.0.0.1", 5000, "LISTEN", 4),
+             _conn("127.0.0.1", 50001, "LISTEN", 5), _conn("0.0.0.0", 6000, "LISTEN", 6)]
+    psutil.net_connections = lambda kind: conns
+    assert platform_ops.port_owner(5000) == 4
+    assert platform_ops.port_owner(6000) == 6                   # a wildcard listener answers on 127.0.0.1 too
+    assert platform_ops.port_owner(7000) is None
+
+
+def test_windows_cmdline_and_environ_are_space_joined_like_linux(psutil):
+    psutil.Process = lambda pid: types.SimpleNamespace(
+        cmdline=lambda: ["python.exe", "-m", "agent_memory.mcp.server"], environ=lambda: {"AM_MCP_PORT": "1234"})
+    assert platform_ops.cmdline(7) == "python.exe -m agent_memory.mcp.server "
+    assert platform_ops.environ(7) == "AM_MCP_PORT=1234 "
+
+
+def test_windows_cmdline_and_environ_of_an_unreadable_process(psutil):
+    def process(pid):
+        raise _AccessDenied("denied")
+
+    psutil.Process = process
+    assert platform_ops.cmdline(7) == "(unreadable: denied)"
+    assert platform_ops.environ(7) == "(unreadable: denied)"
+
+
+def test_windows_launcher_pids_matches_the_exe_and_the_module(psutil):
+    rows = {10: ["C:\\v\\Scripts\\slopymem-mcp.exe"], 11: ["python.exe", "C:\\v\\Scripts\\SLOPYMEM-MCP.EXE"],
+            12: ["python.exe", "-m", "slopymemory.launcher"], 13: ["slopymem-mcp"], 14: ["slopymem.exe", "status"],
+            15: None, 16: ["slopymem-mcp.exe"]}
+    psutil.process_iter = lambda attrs: [types.SimpleNamespace(info={"pid": p, "cmdline": c}) for p, c in rows.items()]
+    assert platform_ops.launcher_pids({16}) == [10, 11, 12, 13]
+
+
+def test_windows_stop_process_terminates(psutil):
+    done = []
+    psutil.Process = lambda pid: types.SimpleNamespace(terminate=lambda: done.append(pid))
+    platform_ops.stop_process(42)
+    assert done == [42]
+
+
+@pytest.mark.parametrize("raised, expected", [(_NoSuchProcess, ProcessLookupError), (_AccessDenied, PermissionError)])
+def test_windows_stop_process_fails_with_the_errors_linux_gives(psutil, raised, expected):
+    def process(pid):
+        raise raised("nope")
+
+    psutil.Process = process
+    with pytest.raises(expected):
+        platform_ops.stop_process(42)
+
+
+def test_our_own_dependency_on_psutil_is_for_windows_only():
+    """Linux has psutil anyway, as a dependency of embedded-postgres; our code must not come to rely on that."""
+    lock = tomllib.loads((Path(__file__).resolve().parents[1] / "uv.lock").read_text())
+    root = next(p for p in lock["package"] if p["name"] == "slopymemory")
+    assert {"name": "psutil", "marker": "sys_platform == 'win32'"} in root["dependencies"]
+
+
+# What only platform_ops may say: locking, owner-only modes, detaching, the layout of a venv, and how processes
+# and ports are looked up.
 LINUX_SHAPES = re.compile(r'''^\s*import\s+[\w., ]*\bfcntl\b|^\s*from\s+fcntl\s+import\b|^\s*from\s+os\s+import\b.*\bfchmod\b'''
                           r'''|\bos\.fchmod\b|\bfchmod\(|\bstart_new_session\b'''
-                          r'''|venv"? / "bin"|"bin" / "(?:python|slopymem)|venv/bin/|venv/lib/''', re.M)
+                          r'''|venv"? / "bin"|"bin" / "(?:python|slopymem)|venv/bin/|venv/lib/'''
+                          r'''|["']/proc\b|\[\s*["']ss["']|\bwhich\(\s*["']ss["']''', re.M)
 
 
 @pytest.mark.parametrize("line", ["import fcntl", "import os, fcntl", "    import fcntl as f", "from fcntl import flock",
-                                  "from os import path, fchmod", "fchmod(fd, 0o600)", "os.fchmod(fd, mode)"])
+                                  "from os import path, fchmod", "fchmod(fd, 0o600)", "os.fchmod(fd, mode)",
+                                  'Path("/proc").iterdir()', 'open(f"/proc/{pid}/cmdline")', "x = '/proc'",
+                                  'subprocess.run(["ss", "-ltnp"])', 'shutil.which("ss")', "which('ss')"])
 def test_the_guard_sees_every_spelling(line):
     assert LINUX_SHAPES.search(line)
 
 
-def test_only_platform_ops_locks_detaches_or_builds_venv_paths():
+def test_only_platform_ops_does_what_differs_between_the_systems():
     src = Path(__file__).resolve().parents[1] / "src"
     hits = [f"{f.relative_to(src)}: {m.group(0).strip()}" for f in sorted(src.rglob("*.py"))
             if f.name != "platform_ops.py" for m in LINUX_SHAPES.finditer(f.read_text())]

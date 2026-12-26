@@ -2,7 +2,7 @@
 function here: the real download size read from the lock (never a made-up number), the free-space gate, the
 Python check, the model download by its pinned revision, and what the doctor reads back.
 
-Imports are standard-library only at module level: `preflight` runs BEFORE `uv sync`, in an interpreter that
+Imports are standard-library only at module level (`platform_ops` is too): `preflight` runs BEFORE `uv sync`, in an interpreter that
 has nothing installed yet. `huggingface_hub` is imported at the point of use, inside the venv."""
 from __future__ import annotations
 import json
@@ -17,6 +17,8 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
+
+from . import platform_ops
 
 MODEL = "nomic-ai/nomic-embed-text-v1.5"
 MODEL_SIZE_NOTE = "this happens once (about 0.5 GB)"
@@ -215,13 +217,9 @@ def check_free_space(path: Path) -> tuple[bool, str]:
 
 
 def check_tools() -> tuple[bool, str]:
-    """The one system tool the package shells out to and cannot do without: `ss` (iproute2) finds the process that
-    holds a store's port — `slopymem stop`, `remove`, and the doctor's servers check. A slim container or a minimal
-    image lacks it; said here, before a byte is downloaded, rather than by a FAIL line after the install."""
-    if shutil.which("ss") is None:
-        return False, ("ss not found — slopymem uses it (from iproute2) to find the process on a store's port: `slopymem stop`, "
-                       "`remove` and the doctor's servers check. Install iproute2 (e.g. apt install iproute2) and re-run — see SETUP.md#servers")
-    return True, f"ss (iproute2): {shutil.which('ss')}"
+    """The system tools the install cannot do without (`platform_ops.required_tools`). A slim container or a minimal
+    image lacks `ss`; said here, before a byte is downloaded, rather than by a FAIL line after the install."""
+    return platform_ops.required_tools()
 
 
 def find_python() -> str | None:

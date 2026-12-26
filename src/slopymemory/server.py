@@ -4,10 +4,9 @@ The server binds its port only after the embedder is loaded, so "answers HTTP" m
 from __future__ import annotations
 import http.client
 import os
-import signal
+import signal                                   # `os` and `signal`: tests reach SIGTERM and kill through us
 import subprocess
 import time
-from pathlib import Path
 from . import backups, paths, platform_ops
 from .embedded_pg import EmbeddedPostgres
 from .provision import InitRefused
@@ -113,32 +112,19 @@ def ensure_up(store: Store, deadline_s: float = DEADLINE_S) -> None:
 
 
 def pid_on_port(port: int) -> int | None:
-    """The pid listening on the port, as `ss` shows it — only for the caller's own processes."""
-    try:
-        out = subprocess.run(["ss", "-ltnp"], capture_output=True, text=True, check=False).stdout
-    except FileNotFoundError:
-        raise RuntimeError("ss not found — install iproute2 — see SETUP.md#servers") from None
-    for line in out.splitlines():
-        if f":{port} " in line and "pid=" in line:
-            return int(line.split("pid=")[1].split(",")[0])
-    return None
-
-
-def _proc(pid: int, what: str) -> str:
-    try:
-        return Path(f"/proc/{pid}/{what}").read_bytes().replace(b"\0", b" ").decode(errors="replace")
-    except OSError as e:
-        return f"(unreadable: {e})"
+    """The pid listening on the port (`platform_ops.port_owner`)."""
+    return platform_ops.port_owner(port)
 
 
 def _owns(pid: int, store: Store) -> bool:
     """Is the process on the store's port the store's server? Its command names the server module, or its
     environment carries the port this store gave it (every server spawned here does; so do the test fakes)."""
-    return SERVER_MODULE in _proc(pid, "cmdline") or f"AM_MCP_PORT={store.port} " in _proc(pid, "environ")
+    return (SERVER_MODULE in platform_ops.cmdline(pid)
+            or f"AM_MCP_PORT={store.port} " in platform_ops.environ(pid))
 
 
 def stop(store: Store, wait_s: float = 10.0) -> bool:
-    """SIGTERM the store's server and wait for the port to close. False when nothing was running. Raises
+    """Stop the store's server (SIGTERM; Windows: ended at once) and wait for the port to close. False when nothing was running. Raises
     RuntimeError (with the anchor) when the port is held by something that is not this store's server, or
     when the server is still listening after `wait_s`."""
     pid = pid_on_port(store.port)
@@ -149,8 +135,8 @@ def stop(store: Store, wait_s: float = 10.0) -> bool:
         return False
     if not _owns(pid, store):
         raise RuntimeError(f"store {store.name}: port {store.port} is held by pid {pid}, which is not this store's "
-                           f"server (command: {_proc(pid, 'cmdline').strip()[:120]}); not signalled — see SETUP.md#servers")
-    os.kill(pid, signal.SIGTERM)
+                           f"server (command: {platform_ops.cmdline(pid).strip()[:120]}); not signalled — see SETUP.md#servers")
+    platform_ops.stop_process(pid)
     t0 = time.monotonic()
     while time.monotonic() - t0 < wait_s:
         if not probe(store.port):
