@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -281,6 +282,31 @@ def stop_process(pid: int) -> None:
         raise ProcessLookupError(str(e)) from e
     except psutil.AccessDenied as e:
         raise PermissionError(str(e)) from e
+
+
+# The embedded Postgres. Linux: a unix socket in its data dir (a 0700 dir; trust). Windows cannot bind that socket when
+# the path holds a non-ASCII letter (measured: "A socket operation encountered a dead network"), and a user
+# name can hold any letter: there it listens on 127.0.0.1 only, with a generated password (scram-sha-256).
+PG_OVER_TCP = IS_WINDOWS
+
+
+def conninfo_quote(value: object) -> str:
+    """libpq keyword syntax: a value wrapped in single quotes with `\\` and `'` backslash-escaped."""
+    return "'" + str(value).replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def pg_listen_args(pgdata: Path, port: int, passfile: Path) -> tuple[str, str]:
+    """(`pg_ctl -o` options, the start of the conninfo: where to connect and how to authenticate). On the socket,
+    `port` names the socket file and `passfile` is unused. On TCP the password comes from `passfile` (pgpass format)
+    alone: the explicit empty `password` keeps a PGPASSWORD in the environment from being sent instead, and nothing
+    here holds the password itself, so it reaches no command line, environment or log."""
+    if not PG_OVER_TCP:
+        # -h "": no TCP listener; -k: the socket in the data dir; -p: pins the socket's name
+        return f'-h "" -k {shlex.quote(str(pgdata))} -p {port}', f"host={conninfo_quote(pgdata)} port={port}"
+    options = f"-h 127.0.0.1 -p {port} -c password_encryption=scram-sha-256"
+    if not IS_WINDOWS:                  # the TCP branch run on Linux (its tests): no socket in a system directory
+        options += ' -k ""'
+    return options, f"host=127.0.0.1 port={port} passfile={conninfo_quote(passfile)} password=''"
 
 
 def required_tools() -> tuple[bool, str]:

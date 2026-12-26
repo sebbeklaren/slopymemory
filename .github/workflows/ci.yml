@@ -1,4 +1,4 @@
-# Four jobs on every push and pull request:
+# Five jobs on every push and pull request:
 #   scan          the public scanner over the tree and the history (secrets, home paths, private mailboxes, session trailers)
 #   unit          the test suite against a pgvector service — the wiring, and the substrate's own tests on a
 #                 *_test database; the model-dependent tests (marked `embed`) are left to the end-to-end job
@@ -6,6 +6,9 @@
 #   e2e-embedded  the stranger's path, verbatim: ./install.sh on a bare runner (embedded Postgres, no harness), then a
 #                 real session through the launcher over stdio — memory_init, twelve saves, a retrieve that must bring
 #                 the TEXT back — then the doctor
+#   e2e-windows   the same session on Windows from the checkout's venv (no installer yet), its home under a path with
+#                 a space and a non-ASCII letter; then the store and its Postgres are stopped and started, and a new
+#                 session's retrieve must bring the text back
 # The runner image is pinned rather than ubuntu-latest, so a new image arrives as an edit here that CI proves first.
 name: ci
 on: [push, pull_request]
@@ -64,18 +67,6 @@ jobs:
       - run: uv sync --frozen --extra dev --python 3.13
       - run: .venv\Scripts\python -m pytest -q -m "not embed and not pg and not substrate and not linux_only"
 
-  pg-probe-windows:                          # temporary: measures socket vs TCP for the embedded Postgres
-    runs-on: windows-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.2.0
-        with:
-          enable-cache: true
-      - run: uv python install 3.13
-      - run: uv sync --frozen --extra dev --python 3.13
-      - run: .venv\Scripts\python scripts/win_pg_probe.py
-
   e2e-embedded:
     runs-on: ubuntu-26.04
     timeout-minutes: 30                      # a hung install or session must not run for the default six hours
@@ -100,3 +91,45 @@ jobs:
           grep -q '^doctor:' doctor.txt
           fails="$(awk '$1 == "FAIL" {print $2}' doctor.txt)"
           [ -z "$fails" ] || [ "$fails" = harnesses ]
+
+  e2e-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      SLOPYMEM_HOME: C:\Users\runneradmin\slopy test\Åsa
+      SLOPYMEM_PYTHON: ${{ github.workspace }}\.venv\Scripts\python.exe   # no install yet: the servers run from the checkout's venv
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          enable-cache: true
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/huggingface
+          key: hf-model-windows-${{ hashFiles('src/agent_memory/config.py') }}
+      - run: uv python install 3.13
+      - run: uv sync --frozen --no-dev --python 3.13
+      - name: a session through the launcher over stdio
+        run: |
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\proj" | Out-Null
+          .venv\Scripts\python scripts\e2e_stdio.py --project "$env:RUNNER_TEMP\proj"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (-not (Select-String -Quiet -Pattern 'postgres = "embedded"' "$env:SLOPYMEM_HOME\stores\proj\store.toml")) { Write-Output "the store is not on the embedded Postgres"; exit 1 }
+      - name: stop the store and its Postgres, start them, and a new session brings a save back
+        run: |
+          .venv\Scripts\slopymem stop proj
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .venv\Scripts\python -c "from slopymemory import paths; from slopymemory.embedded_pg import EmbeddedPostgres as E; print('embedded Postgres stopped:', E(paths.embedded_pg_dir()).stop())"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .venv\Scripts\slopymem start proj
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .venv\Scripts\python scripts\e2e_stdio.py --project "$env:RUNNER_TEMP\proj" --retrieve-only
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: the password is in no log
+        run: |
+          .venv\Scripts\python -c "import os, sys; from pathlib import Path; h = Path(os.environ['SLOPYMEM_HOME']); pw = (h / 'pg-password').read_text().strip().rsplit(':', 1)[1]; hits = [str(f) for f in h.rglob('*') if f.is_file() and f.name != 'pg-password' and (f.suffix in ('.log', '.jsonl') or f.name == 'log') and pw in f.read_text(errors='replace')]; print('files holding the password:', hits or 'none'); sys.exit(1 if hits else 0)"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: the logs, on failure
+        if: failure()
+        run: |
+          Get-ChildItem -Recurse -File "$env:SLOPYMEM_HOME" -Include *.log, log | ForEach-Object { "==== $($_.FullName)"; Get-Content -Tail 60 $_.FullName }

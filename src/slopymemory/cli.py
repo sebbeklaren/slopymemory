@@ -855,6 +855,7 @@ def cmd_uninstall(a) -> int:
                         f"(or, if pg_ctl cannot: kill -TERM $(head -1 {pgdir / 'postmaster.pid'})), then run `slopymem uninstall` again")
     if a.data:
         rc |= _rmtree(stores_dir) | _rmtree(pgdir) | _rmtree(pgdir.with_name(pgdir.name + ".lock"))
+        rc |= _rmtree(embedded_pg.port_file(pgdir)) | _rmtree(embedded_pg.passfile(pgdir))   # on TCP (Windows) only
     for h in to_unregister:
         rc |= harnesses.unregister(h, lp)
     for h, f in offer_files:

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import NamedTuple, Protocol
 from . import paths, platform_ops
 from .registry import Registry
-from .store import BACKENDS, Store, all_stores, allocate_port, collisions
+from .store import BACKENDS, Store, all_stores, allocate_port, collisions, reserved_ports
 
 TEMPLATE_DB = "slopymem_template"
 TEMPLATE_HINT = ("one-time, as a superuser: sudo -u postgres psql -c 'CREATE DATABASE slopymem_template' -c 'ALTER DATABASE slopymem_template IS_TEMPLATE true' && sudo -u postgres psql -d slopymem_template -c 'CREATE EXTENSION vector'. "
@@ -202,7 +202,7 @@ def plan_init(cwd: Path, name: str | None, dialect: str, pg: Postgres, backend: 
     slug = _slug(name or cwd.name)
     others = all_stores()
     database = f"{slug}_memory"
-    store = Store(name=slug, dialect=dialect, port=allocate_port({o.port for o in others}),
+    store = Store(name=slug, dialect=dialect, port=allocate_port({o.port for o in others} | reserved_ports()),
                   database=database, postgres=backend, created=dt.date.today())
     if (msgs := collisions(store, others)):
         raise InitRefused("; ".join(msgs) + " — see SETUP.md#registry")

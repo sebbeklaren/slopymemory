@@ -133,6 +133,22 @@ def test_run_saves_twelve_and_gets_the_text_back(canned_store, capfd):
     assert out.rstrip().splitlines()[-1].startswith("e2e: ok")
 
 
+def test_a_second_session_retrieves_only_and_gets_the_text_back(canned_store, capfd):
+    """After `slopymem stop` and `start` (CI): a new session on the store that exists — no init, no saves."""
+    assert e2e.run(canned_store, LAUNCHER) == 0
+    capfd.readouterr()
+    assert e2e.run(canned_store, LAUNCHER, retrieve_only=True) == 0
+    out = capfd.readouterr().out
+    assert "memory_init" not in out.split("tools:", 1)[1].split("\n", 1)[0] and "save " not in out
+    assert "the text is back: 'The nightly backup runs after the last export finishes" in out
+    assert out.rstrip().splitlines()[-1].startswith("e2e: ok")
+
+
+def test_retrieve_only_fails_on_a_project_without_a_store(canned_store, capfd):
+    assert e2e.run(canned_store, LAUNCHER, retrieve_only=True) == 1
+    assert "expected memory_save and memory_retrieve" in capfd.readouterr().out
+
+
 def test_run_prints_the_payload_and_fails_when_the_retrieve_stays_warming(canned_store, capfd, monkeypatch):
     monkeypatch.setenv("FAKE_MCP_RETRIEVE", "warming")
     assert e2e.run(canned_store, LAUNCHER) == 1

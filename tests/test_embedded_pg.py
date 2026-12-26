@@ -6,6 +6,13 @@ from pathlib import Path
 import pytest
 from slopymemory import embedded_pg, provision
 from slopymemory.store import Store
+from slopymemory import platform_ops
+
+
+@pytest.fixture
+def unix_socket(monkeypatch):
+    """The unix-socket branch (Linux's), on any system: these tests are about its DSN and its checks."""
+    monkeypatch.setattr(platform_ops, "PG_OVER_TCP", False)
 
 
 def _postmasters_for(pgdata: Path) -> list[str]:
@@ -84,7 +91,7 @@ def test_stop_on_a_directory_that_is_not_a_cluster_is_nothing_to_stop(tmp_path, 
     assert embedded_pg.EmbeddedPostgres(tmp_path / "empty").stop() is False
 
 
-def test_ensure_running_refuses_a_socket_path_too_long_for_unix_sockets_without_starting(tmp_path):
+def test_ensure_running_refuses_a_socket_path_too_long_for_unix_sockets_without_starting(tmp_path, unix_socket):
     deep = tmp_path / ("d" * 120)
     with pytest.raises(provision.InitRefused) as e:
         embedded_pg.EmbeddedPostgres(deep / "pg").ensure_running()
@@ -92,7 +99,7 @@ def test_ensure_running_refuses_a_socket_path_too_long_for_unix_sockets_without_
     assert not (deep / "pg").exists()
 
 
-def test_uri_is_the_unix_socket_dsn_of_the_data_dir(tmp_path):
+def test_uri_is_the_unix_socket_dsn_of_the_data_dir(tmp_path, unix_socket):
     pgdata = tmp_path / "pg"
     host = str(pgdata).replace("\\", "\\\\")                                  # libpq: a backslash is escaped
     assert embedded_pg.uri(pgdata, "e_memory") == f"host='{host}' port=5432 user=postgres dbname='e_memory'"
@@ -100,7 +107,7 @@ def test_uri_is_the_unix_socket_dsn_of_the_data_dir(tmp_path):
     assert not embedded_pg.uri(tmp_path / "other", "e_memory").startswith(embedded_pg.uri_prefix(pgdata))
 
 
-def test_uri_quotes_a_host_value_with_a_space_or_an_apostrophe(tmp_path):
+def test_uri_quotes_a_host_value_with_a_space_or_an_apostrophe(tmp_path, unix_socket):
     """SLOPYMEM_HOME is user-set; an unquoted keyword DSN breaks obscurely on such a path (libpq: 'missing "="
     after ...'). The value is wrapped in single quotes with `\\` and `'` backslash-escaped, per libpq syntax."""
     from psycopg.conninfo import conninfo_to_dict
@@ -228,6 +235,190 @@ def test_a_real_dump_of_an_embedded_database_is_a_file_pg_restore_lists(tmp_home
         listing = subprocess.run([str(Path(embedded_pg.BIN) / "pg_restore"), "-l", str(out)],
                                  capture_output=True, text=True, check=True).stdout
         assert "notes" in listing
+    finally:
+        epg.stop()
+    assert _postmasters_for(tmp_home / "pg") == []
+
+
+# --- loopback TCP with a password: the Windows way (a unix socket there cannot be bound under a non-ASCII path) ------
+# These run on Linux too, with the TCP branch switched on: the same cluster, the same pg_hba, the same passfile.
+
+import socket
+import psycopg
+from psycopg.conninfo import conninfo_to_dict
+import slopymemory.store as store_mod
+from portable import mode_is
+
+
+@pytest.fixture
+def tcp(monkeypatch, tmp_path):
+    """The TCP branch, and no outside libpq setting that could stand in for the passfile."""
+    monkeypatch.setattr(platform_ops, "PG_OVER_TCP", True)
+    for name in ("PGHOST", "PGPORT", "PGUSER", "PGPASSWORD", "PGDATABASE", "PGSERVICE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("PGPASSFILE", str(tmp_path / "no-such-passfile"))
+
+
+def _password(home: Path) -> str:
+    line = (home / "pg-password").read_text(encoding="utf-8").strip()
+    host, port, database, user, password = line.split(":")
+    assert (host, port, database, user) == ("127.0.0.1", "*", "*", "postgres")
+    return password
+
+
+def test_uri_quotes_a_data_dir_with_space_and_non_ascii(monkeypatch):
+    pgdata = Path("C:/Users/Åsa Öberg/.slopymemory/pg")
+    monkeypatch.setattr(platform_ops, "PG_OVER_TCP", False)
+    assert conninfo_to_dict(embedded_pg.uri(pgdata, "e_memory")) == {
+        "host": str(pgdata), "port": "5432", "user": "postgres", "dbname": "e_memory"}
+    monkeypatch.setattr(platform_ops, "PG_OVER_TCP", True)
+    monkeypatch.setattr(embedded_pg, "_port", lambda pgdata: 8899)
+    assert conninfo_to_dict(embedded_pg.uri(pgdata, "e_memory")) == {
+        "host": "127.0.0.1", "port": "8899", "passfile": str(pgdata.with_name("pg-password")), "password": "",
+        "user": "postgres", "dbname": "e_memory"}
+
+
+def test_the_tcp_port_comes_from_the_store_range_is_recorded_and_store_ports_avoid_it(tmp_home, tcp, monkeypatch, tmp_path):
+    monkeypatch.setattr(store_mod, "_bound", lambda p: p == 8899)              # another program holds the top one
+    Store(name="a", dialect="coding", port=8898, database="a_memory", postgres="embedded").save()
+    pgdata = tmp_home / "pg"
+    assert embedded_pg._port(pgdata) == 8897                                    # from the top, past stores and the taken
+    assert (tmp_home / "pg-port").read_text(encoding="utf-8").strip() == "8897"
+    monkeypatch.setattr(store_mod, "_bound", lambda p: False)
+    assert embedded_pg._port(pgdata) == 8897                                    # recorded: never re-picked
+    assert store_mod.reserved_ports() == {8897}
+    (tmp_home / "pg-port").write_text("8780\n", encoding="utf-8")
+    from test_provision import FakePostgres
+    repo = tmp_path / "proj"; repo.mkdir()
+    plan = provision.plan_init(repo, None, "coding", FakePostgres(), backend="embedded")
+    assert plan.store.port == 8781                                              # a new store skips the Postgres port
+
+
+def test_no_tcp_port_is_recorded_on_the_unix_socket(tmp_home, unix_socket):
+    assert embedded_pg.uri(tmp_home / "pg", "x").startswith("host=")
+    assert not (tmp_home / "pg-port").exists() and store_mod.reserved_ports() == set()
+
+
+def test_a_tcp_port_taken_by_another_program_is_named_before_anything_is_created(tmp_home, tcp, free_port):
+    tmp_home.mkdir(parents=True, exist_ok=True)
+    (tmp_home / "pg-port").write_text(f"{free_port}\n", encoding="utf-8")
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", free_port)); other.listen()
+        with pytest.raises(provision.InitRefused) as e:
+            embedded_pg.EmbeddedPostgres(tmp_home / "pg").ensure_running()
+    msg = str(e.value)
+    assert f"port {free_port}" in msg and "another program" in msg and str(tmp_home / "pg-port") in msg
+    assert "SETUP.md#postgres" in msg
+    assert not (tmp_home / "pg").exists()
+
+
+def test_a_tool_s_output_goes_to_a_file_not_a_pipe_and_is_read_as_utf8(tmp_path, monkeypatch):
+    """On Windows the postmaster that `pg_ctl start` leaves running inherits pg_ctl's stdout and stderr: with pipes
+    the caller waits for an end of file that never comes (measured). Its output is read as UTF-8, not the code page."""
+    seen = {}
+
+    def run(args, **kw):
+        seen.update(kw)
+        assert kw.get("stdout") not in (None, subprocess.PIPE) and kw.get("stderr") not in (None, subprocess.PIPE)
+        assert not kw.get("capture_output") and not kw.get("text")
+        kw["stderr"].write("could not bind: Åsa\n".encode("utf-8"))
+        return subprocess.CompletedProcess(args, 1)
+
+    monkeypatch.setattr(embedded_pg.subprocess, "run", run)
+    with pytest.raises(provision.InitRefused) as e:
+        embedded_pg.EmbeddedPostgres(tmp_path / "pg")._run("pg_ctl", ["start"], timeout=5)
+    assert "pg_ctl: could not bind: Åsa" in str(e.value) and seen
+
+
+@pytest.mark.pg
+def test_windows_pg_hba_allows_only_loopback_with_password(tmp_home, tcp, free_port, monkeypatch):
+    tmp_home.mkdir(parents=True, exist_ok=True)
+    (tmp_home / "pg-port").write_text(f"{free_port}\n", encoding="utf-8")
+    epg = embedded_pg.EmbeddedPostgres(tmp_home / "pg")
+    try:
+        epg.ensure_running()
+        rules = [l.split() for l in (tmp_home / "pg" / "pg_hba.conf").read_text(encoding="utf-8").splitlines()
+                 if l.strip() and not l.lstrip().startswith("#")]
+        assert rules == [["host", "all", "postgres", "127.0.0.1/32", "scram-sha-256"]]
+        with psycopg.connect(epg.uri(), connect_timeout=5) as c:
+            assert c.execute("show listen_addresses").fetchone() == ("127.0.0.1",)
+            assert c.execute("show port").fetchone() == (str(free_port),)
+            assert c.execute("show password_encryption").fetchone() == ("scram-sha-256",)
+        bare = f"host=127.0.0.1 port={free_port} user=postgres dbname=postgres connect_timeout=5"
+        with pytest.raises(psycopg.OperationalError) as e:
+            psycopg.connect(bare)
+        assert "no password supplied" in str(e.value)
+        monkeypatch.setenv("PGPASSWORD", "wrong")
+        with pytest.raises(psycopg.OperationalError) as e:
+            psycopg.connect(bare)
+        assert "password authentication failed" in str(e.value)
+        with psycopg.connect(epg.uri(), connect_timeout=5):                 # a PGPASSWORD does not shadow the passfile
+            pass
+        assert epg.stop() is True and not epg.is_running()
+        epg.ensure_running()                                                 # a restart: the recorded port again
+        assert (tmp_home / "pg-port").read_text(encoding="utf-8").strip() == str(free_port)
+        assert epg.is_running()
+    finally:
+        epg.stop()
+        leaked = _postmasters_for(tmp_home / "pg")
+    assert leaked == []
+
+
+@pytest.mark.pg
+def test_password_never_appears_in_the_command_line(tmp_home, tcp, free_port, monkeypatch):
+    tmp_home.mkdir(parents=True, exist_ok=True)
+    (tmp_home / "pg-port").write_text(f"{free_port}\n", encoding="utf-8")
+    calls = []
+    real_run, real_popen = subprocess.run, subprocess.Popen
+
+    def run(args, *a, **kw):
+        calls.append((list(map(str, args)), dict(kw.get("env") or {})))
+        return real_run(args, *a, **kw)
+
+    class Popen(real_popen):
+        def __init__(self, args, *a, **kw):
+            calls.append((list(map(str, args)), dict(kw.get("env") or {})))
+            super().__init__(args, *a, **kw)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "Popen", Popen)
+    epg = embedded_pg.EmbeddedPostgres(tmp_home / "pg")
+    try:
+        epg.ensure_running()
+        epg.create_database("pw_test_memory")
+        password = _password(tmp_home)
+        assert len(password) >= 40
+        st = Store(name="pw_test", dialect="coding", port=8790, database="pw_test_memory", postgres="embedded")
+        seen_by_others = [" ".join(args) + " " + " ".join(f"{k}={v}" for k, v in env.items()) for args, env in calls]
+        seen_by_others += [epg.uri(), epg.describe(), *st.server_env().values(), (tmp_home / "pg" / "log").read_text(errors="replace")]
+        seen_by_others += [platform_ops.cmdline(int((tmp_home / "pg" / "postmaster.pid").read_text().split()[0]))]
+        assert calls and not any(password in s for s in seen_by_others)
+        assert any("--pwfile=" in a for args, _ in calls for a in args)        # initdb got it from a file …
+        assert not [p for p in tmp_home.iterdir() if p.name not in ("pg", "pg.lock", "pg-port", "pg-password", "stores")]
+        assert mode_is(tmp_home / "pg-password", 0o600)                         # … removed after; the passfile is owner-only
+        with psycopg.connect(st.server_env()["DATABASE_URL"], connect_timeout=5) as c:
+            assert c.execute("select extversion from pg_extension where extname = 'vector'").fetchone()
+    finally:
+        epg.stop()
+
+
+@pytest.mark.pg
+def test_on_tcp_the_backup_and_the_doctor_connect_with_the_passfile(tmp_home, tcp, free_port):
+    from slopymemory import backups, checks
+    tmp_home.mkdir(parents=True, exist_ok=True)
+    (tmp_home / "pg-port").write_text(f"{free_port}\n", encoding="utf-8")
+    epg = embedded_pg.EmbeddedPostgres(tmp_home / "pg")
+    st = Store(name="bk", dialect="coding", port=8799, database="bk_memory", postgres="embedded")
+    st.save()
+    try:
+        epg.ensure_running()
+        epg.create_database("bk_memory")
+        with psycopg.connect(st.server_env()["DATABASE_URL"], autocommit=True) as c:
+            c.execute("create table notes (id int, body text)")
+        out = backups.dump(st)                                               # pg_dump -d <the DSN with the passfile>
+        assert out.stat().st_size > 0
+        failures: list[str] = []
+        assert checks._embedded_part(tmp_home / "pg", [st], failures).startswith("embedded: running") and failures == []
     finally:
         epg.stop()
     assert _postmasters_for(tmp_home / "pg") == []

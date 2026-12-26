@@ -4,21 +4,27 @@ module runs ONE cluster from them under `paths.embedded_pg_dir()` for a machine 
 - Started on demand (`ensure_running`, before a store server whose `postgres = "embedded"`) with `pg_ctl`, which
   daemonizes the postmaster: it outlives the launcher and the session that started it, exactly as the store
   servers do. Stopped only on request (`stop`).
-- No TCP port, ever: the server listens on a unix socket IN the data directory (which initdb makes 0700, so only
-  the owner reaches it) — nothing to collide with a system Postgres. The socket file name still carries a port
-  number, so it is pinned (a PGPORT in the environment would otherwise rename the socket under us).
-- The cluster's superuser is `postgres` with trust authentication on that socket; the DSN a store's server gets
-  says so (`uri`).
+- Linux: no TCP port, ever: the server listens on a unix socket IN the data directory (which initdb makes 0700, so
+  only the owner reaches it) — nothing to collide with a system Postgres. The socket file name still carries a port
+  number, so it is pinned (a PGPORT in the environment would otherwise rename the socket under us). The cluster's
+  superuser is `postgres` with trust authentication on that socket.
+- Windows (`platform_ops.PG_OVER_TCP`; that socket cannot be bound under a non-ASCII path): 127.0.0.1 only, on a
+  port from the stores' range recorded in `<home>/pg-port`; `pg_hba.conf` allows nothing but `postgres` from
+  127.0.0.1 with scram-sha-256; the password is generated at initdb and kept in `<home>/pg-password` (pgpass
+  format, owner-only), which libpq reads as `passfile` — it is never on a command line, in an environment or a log.
+- The DSN a store's server gets says how to connect (`uri`); everything that connects (the server, the doctor,
+  pg_dump, the CLI) takes it from there.
 - The wheel's Python layer (`get_server`) is NOT used: it picks the socket directory itself (the runtime dir when
   the data path is long) and its command wrappers drop the tools' stderr. The binaries are driven directly, and
   every failure is an `InitRefused` carrying the tool's own reason and the anchor, as with `SystemPostgres`.
 """
 from __future__ import annotations
-import shlex
+import secrets
 import subprocess
+import tempfile
 from pathlib import Path
 import psycopg
-from . import platform_ops
+from . import paths, platform_ops
 from .provision import InitRefused, ident
 from .store import measure
 
@@ -30,21 +36,61 @@ except ImportError as e:                # a venv built without the wheel: everyt
     IMPORT_ERROR = e
 
 ROLE = "postgres"
-PORT = 5432                             # names the socket file (.s.PGSQL.5432); no TCP listener is opened
+PORT = 5432                             # names the socket file (.s.PGSQL.5432); no TCP listener is opened (Linux)
 SOCKET_PATH_MAX = 107                   # sun_path on Linux (macOS allows 104; postgres refuses beyond its own limit anyway)
 START_TIMEOUT_S = 60                    # pg_ctl -w waits this long for "ready"; the subprocess gets a margin on top
 _TOOLS = ("initdb", "pg_ctl", "postgres")
+# On TCP: the only rule. No unix socket, no ::1, no replication, never trust.
+PG_HBA = "# slopymemory: postgres from 127.0.0.1 with its password, nothing else\nhost all postgres 127.0.0.1/32 scram-sha-256\n"
+
+# libpq keyword quoting — safe for a data dir with a space or an apostrophe (SLOPYMEM_HOME is user-set)
+_quote = platform_ops.conninfo_quote
 
 
-def _quote(value: object) -> str:
-    """libpq keyword syntax: a value wrapped in single quotes with `\\` and `'` backslash-escaped — safe for a
-    data dir with a space or an apostrophe (SLOPYMEM_HOME is user-set) instead of breaking the DSN obscurely."""
-    return "'" + str(value).replace("\\", "\\\\").replace("'", "\\'") + "'"
+def port_file(pgdata: Path) -> Path:
+    """On TCP: the cluster's port, picked once and kept (a store server's DSN carries it)."""
+    return Path(pgdata).with_name("pg-port")
+
+
+def passfile(pgdata: Path) -> Path:
+    """On TCP: the superuser's password, as one pgpass line (`host:port:database:user:password`)."""
+    return Path(pgdata).with_name("pg-password")
+
+
+def _lock_file(pgdata: Path) -> Path:
+    return Path(pgdata).with_name(Path(pgdata).name + ".lock")    # beside, not inside: initdb wants an empty dir
+
+
+def recorded_port(pgdata: Path) -> int | None:
+    try:
+        return int(port_file(pgdata).read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _port(pgdata: Path) -> int:
+    """The port: on the socket, the one that names its file; on TCP, the recorded one — picked on first use from the
+    stores' range (from its top, past every store's port and any port in use), under the cluster's lock so two
+    callers agree. Never called while that lock is held by this process when nothing is recorded yet."""
+    if not platform_ops.PG_OVER_TCP:
+        return PORT
+    if (port := recorded_port(pgdata)) is not None:
+        return port
+    lock = _lock_file(pgdata)
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with platform_ops.locked(lock):
+        if (port := recorded_port(pgdata)) is not None:
+            return port
+        from .store import all_stores, allocate_port          # here: store imports this module lazily too
+        port = allocate_port({o.port for o in all_stores()}, from_top=True)
+        paths.write_atomic(port_file(pgdata), f"{port}\n")
+        return port
 
 
 def uri_prefix(pgdata: Path) -> str:
     """Everything but the database name — a store's DATABASE_URL on this cluster starts with it."""
-    return f"host={_quote(pgdata)} port={PORT} user={ROLE} dbname="
+    _, where = platform_ops.pg_listen_args(Path(pgdata), _port(pgdata), passfile(pgdata))
+    return f"{where} user={ROLE} dbname="
 
 
 def uri(pgdata: Path, database: str) -> str:
@@ -87,26 +133,41 @@ class EmbeddedPostgres:
     def uri(self, database: str = "postgres") -> str:
         return uri(self.pgdata, database)
 
+    def _where(self) -> str:
+        """Where it answers, for a message."""
+        if platform_ops.PG_OVER_TCP:
+            return f"127.0.0.1:{recorded_port(self.pgdata)}"
+        return str(self.socket_file())
+
     # -- lifecycle ------------------------------------------------------------------------------------------
 
     def _run(self, tool: str, args: list[str], timeout: float) -> str:
         """Run one of the wheel's binaries; a failure carries the tool's OWN reason (its stderr) and the anchor,
-        never `returned non-zero exit status N`."""
+        never `returned non-zero exit status N`.
+        Its output goes to files, not pipes: on Windows the postmaster `pg_ctl start` leaves running inherits them, and
+        a pipe would never reach its end (measured). Read as UTF-8, whatever the console's code page."""
         if (reason := unavailable_reason()) is not None:
             raise InitRefused(f"{reason} — see SETUP.md#postgres")
-        try:
-            return subprocess.run([str(BIN / tool), *args], capture_output=True, text=True, check=True,
-                                  stdin=subprocess.DEVNULL, timeout=timeout).stdout
-        except subprocess.CalledProcessError as e:
-            reason = (e.stderr or "").strip() or (e.stdout or "").strip() or str(e)
-            raise InitRefused(f"{tool}: {reason} — log: {self.log_file()} — see SETUP.md#postgres") from e
-        except subprocess.TimeoutExpired as e:
-            raise InitRefused(f"{tool} did not finish within {timeout:g} s — log: {self.log_file()} — see SETUP.md#postgres") from e
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            try:
+                done = subprocess.run([str(BIN / platform_ops.exe(tool)), *args], stdin=subprocess.DEVNULL,
+                                      stdout=out, stderr=err, timeout=timeout)
+            except subprocess.TimeoutExpired as e:
+                raise InitRefused(f"{tool} did not finish within {timeout:g} s — log: {self.log_file()} — see SETUP.md#postgres") from e
+            stdout, stderr = _text(out), _text(err)
+        if done.returncode != 0:
+            reason = stderr.strip() or stdout.strip() or f"exited with code {done.returncode}"
+            raise InitRefused(f"{tool}: {reason} — log: {self.log_file()} — see SETUP.md#postgres")
+        return stdout
 
     def is_running(self) -> bool:
         """Does the cluster answer on its socket? The product test, as `server.probe` is for a store server: a
-        stale postmaster.pid after a crash or a reboot reads as down, which it is."""
-        if not self.socket_file().exists():
+        stale postmaster.pid after a crash or a reboot reads as down, which it is. Nothing is tried where nothing can
+        answer yet (no socket file; on TCP, no recorded port or no password), so asking never sets anything up."""
+        if platform_ops.PG_OVER_TCP:
+            if recorded_port(self.pgdata) is None or not passfile(self.pgdata).exists():
+                return False
+        elif not self.socket_file().exists():
             return False
         try:
             with psycopg.connect(self.uri(), connect_timeout=5):
@@ -115,22 +176,56 @@ class EmbeddedPostgres:
             return False
 
     def _refuse_long_socket_path(self) -> None:
+        if platform_ops.PG_OVER_TCP:                                       # no socket
+            return
         n = len(str(self.socket_file()).encode())
         if n > SOCKET_PATH_MAX:
             raise InitRefused(f"the embedded Postgres socket path {self.socket_file()} is {n} bytes; unix sockets allow "
                               f"{SOCKET_PATH_MAX} — set SLOPYMEM_HOME to a shorter path — see SETUP.md#postgres")
 
     def _initdb(self) -> None:
-        # trust auth: only this socket, in a 0700 dir. UTF-8 with the builtin C.UTF-8 locale: the same on every
-        # machine, independent of the environment's LANG. English server messages: the log is read by agents.
-        self._run("initdb", ["-D", str(self.pgdata), "-U", ROLE, "--auth=trust", "--encoding=UTF8",
-                             "--locale-provider=builtin", "--builtin-locale=C.UTF-8", "--lc-messages=C",
-                             "--no-instructions"], timeout=120)
+        # Socket: trust auth, only this socket, in a 0700 dir. TCP: a new password, given to initdb in a file of its
+        # own (removed after) and kept as the passfile; then pg_hba.conf is replaced by the one loopback rule.
+        # UTF-8 with the builtin C.UTF-8 locale: the same on every machine, independent of the environment's LANG.
+        # English server messages: the log is read by agents.
+        common = ["-D", str(self.pgdata), "-U", ROLE]
+        rest = ["--encoding=UTF8", "--locale-provider=builtin", "--builtin-locale=C.UTF-8", "--lc-messages=C",
+                "--no-instructions"]
+        if not platform_ops.PG_OVER_TCP:
+            self._run("initdb", [*common, "--auth=trust", *rest], timeout=120)
+            return
+        password = secrets.token_urlsafe(32)
+        paths.write_atomic_with_mode(passfile(self.pgdata), f"127.0.0.1:*:*:{ROLE}:{password}\n", 0o600)
+        pwfile = self.pgdata.with_name("pg-password.initdb")
+        paths.write_atomic_with_mode(pwfile, f"{password}\n", 0o600)
+        try:
+            self._run("initdb", [*common, "--auth=scram-sha-256", f"--pwfile={pwfile}", *rest], timeout=120)
+        finally:
+            pwfile.unlink(missing_ok=True)
+        (self.pgdata / "pg_hba.conf").write_text(PG_HBA, encoding="utf-8", newline="\n")
+
+    def _refuse_a_taken_port(self, port: int) -> None:
+        """On TCP, before anything is created or started: the recorded port answering while no postmaster of ours
+        runs is another program's, and Postgres would only say "could not bind" in its log."""
+        from .store import _bound
+        if not _bound(port):
+            return
+        if (self.pgdata / "PG_VERSION").exists() and self._process_exists():
+            return                                              # ours, up but not answering: pg_ctl says so
+        owner = ""
+        try:
+            if (pid := platform_ops.port_owner(port)) is not None:
+                owner = f" (pid {pid}: {platform_ops.cmdline(pid).strip()})"
+        except Exception:                                       # naming the owner is a courtesy, not the check
+            pass
+        raise InitRefused(f"the embedded Postgres port {port} (recorded in {port_file(self.pgdata)}) is taken by "
+                          f"another program{owner} — stop that program, or delete {port_file(self.pgdata)} to have "
+                          f"a free port picked — see SETUP.md#postgres")
 
     def _start(self) -> None:
-        # -h "": no TCP listener; -k: the socket in the data dir; -p: pins the socket's name; -l: the server's
-        # own output goes to the log, so pg_ctl's stdout closes when it exits (without -l it would hang us).
-        options = f'-h "" -k {shlex.quote(str(self.pgdata))} -p {PORT}'
+        # The listener's options from platform_ops (see pg_listen_args); -l: the server's own output goes to the
+        # log, so pg_ctl's output closes when it exits (without -l it would hang us).
+        options, _ = platform_ops.pg_listen_args(self.pgdata, _port(self.pgdata), passfile(self.pgdata))
         self._run("pg_ctl", ["-D", str(self.pgdata), "-w", "-t", str(START_TIMEOUT_S), "-o", options,
                              "-l", str(self.log_file()), "start"], timeout=START_TIMEOUT_S + 30)
 
@@ -143,16 +238,19 @@ class EmbeddedPostgres:
         if (reason := unavailable_reason()) is not None:                   # before anything is created on disk
             raise InitRefused(f"{reason} — see SETUP.md#postgres")
         self._refuse_long_socket_path()
-        lock = self.pgdata.with_name(self.pgdata.name + ".lock")          # beside, not inside: initdb wants an empty dir
+        port = _port(self.pgdata)                     # TCP: recorded, or picked now (it takes the lock below itself)
+        lock = _lock_file(self.pgdata)
         lock.parent.mkdir(parents=True, exist_ok=True)
         with platform_ops.locked(lock):
             if self.is_running():
                 return
+            if platform_ops.PG_OVER_TCP:
+                self._refuse_a_taken_port(port)
             if not (self.pgdata / "PG_VERSION").exists():
                 self._initdb()
             self._start()
             if not self.is_running():
-                raise InitRefused(f"the embedded Postgres started but does not answer on {self.socket_file()} — "
+                raise InitRefused(f"the embedded Postgres started but does not answer on {self._where()} — "
                                   f"log: {self.log_file()} — see SETUP.md#postgres")
 
     def _process_exists(self) -> bool:
@@ -164,13 +262,13 @@ class EmbeddedPostgres:
         surfaced, never silently read as "not running"."""
         if (reason := unavailable_reason()) is not None:
             raise InitRefused(f"{reason} — see SETUP.md#postgres")
-        result = subprocess.run([str(BIN / "pg_ctl"), "-D", str(self.pgdata), "status"], capture_output=True,
-                                text=True, stdin=subprocess.DEVNULL, timeout=30)
+        result = subprocess.run([str(BIN / platform_ops.exe("pg_ctl")), "-D", str(self.pgdata), "status"],
+                                capture_output=True, stdin=subprocess.DEVNULL, timeout=30)      # starts nothing: pipes are safe
         if result.returncode == 0:
             return True
         if result.returncode == 3:
             return False
-        reason = (result.stderr or "").strip() or (result.stdout or "").strip() or f"pg_ctl status exited {result.returncode}"
+        reason = _decode(result.stderr).strip() or _decode(result.stdout).strip() or f"pg_ctl status exited {result.returncode}"
         raise InitRefused(f"pg_ctl status: {reason} — log: {self.log_file()} — see SETUP.md#postgres")
 
     def stop(self, wait_s: float = 30.0) -> bool:
@@ -253,8 +351,8 @@ class EmbeddedPostgres:
     def describe(self) -> str:
         if (reason := unavailable_reason()) is not None:
             return f"embedded Postgres: unavailable — {reason}"
-        version = subprocess.run([str(BIN / "postgres"), "--version"], capture_output=True, text=True,
-                                 stdin=subprocess.DEVNULL).stdout.strip() or "PostgreSQL (version unknown)"
+        version = _decode(subprocess.run([str(BIN / platform_ops.exe("postgres")), "--version"], capture_output=True,
+                                         stdin=subprocess.DEVNULL).stdout).strip() or "PostgreSQL (version unknown)"
         version = version.replace("postgres (PostgreSQL)", "PostgreSQL")
         if self.is_running():
             row = self._one("select default_version from pg_available_extensions where name = 'vector'")
@@ -262,3 +360,13 @@ class EmbeddedPostgres:
         else:
             state = "not running (starts with the first embedded store's server); pgvector available"
         return f"embedded {version} under {self.pgdata} — {state}; data {self.data_size() / 2**20:.0f} MB"
+
+
+def _decode(data: bytes | None) -> str:
+    """A tool's output: UTF-8 (the tools are told `--lc-messages=C`; a path may hold any letter), never the code page."""
+    return (data or b"").decode("utf-8", errors="replace")
+
+
+def _text(f) -> str:
+    f.seek(0)
+    return _decode(f.read())

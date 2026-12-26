@@ -265,6 +265,16 @@ def test_uninstall_data_asks_a_third_time_by_name_and_drops_through_each_backend
     assert not tmp_home.exists()                                                     # nothing left: the home goes too
 
 
+def test_uninstall_data_removes_the_embedded_postgres_port_and_password_files(tmp_home, tmp_path, monkeypatch, fake_pg):
+    """On TCP (Windows) the cluster's port and password are kept beside its data dir; they go with it."""
+    _installed_home(tmp_home, tmp_path, monkeypatch, fake_pg)
+    _fake_harnesses(tmp_path, monkeypatch, [])
+    monkeypatch.setattr(srv, "stop", lambda st: True)
+    (tmp_home / "pg-port").write_text("8899\n"); (tmp_home / "pg-password").write_text("127.0.0.1:*:*:postgres:x\n")
+    code, out = run(["uninstall", "--data", "--yes"], stdin="y\n")
+    assert code == 0 and not tmp_home.exists()
+
+
 def test_uninstall_data_with_yes_still_asks_the_third_question(tmp_home, tmp_path, monkeypatch, fake_pg):
     _installed_home(tmp_home, tmp_path, monkeypatch, fake_pg)
     _fake_harnesses(tmp_path, monkeypatch, [])
