@@ -14,11 +14,11 @@ module runs ONE cluster from them under `paths.embedded_pg_dir()` for a machine 
   every failure is an `InitRefused` carrying the tool's own reason and the anchor, as with `SystemPostgres`.
 """
 from __future__ import annotations
-import fcntl
 import shlex
 import subprocess
 from pathlib import Path
 import psycopg
+from . import platform_ops
 from .provision import InitRefused, ident
 from .store import measure
 
@@ -145,19 +145,15 @@ class EmbeddedPostgres:
         self._refuse_long_socket_path()
         lock = self.pgdata.with_name(self.pgdata.name + ".lock")          # beside, not inside: initdb wants an empty dir
         lock.parent.mkdir(parents=True, exist_ok=True)
-        with open(lock, "w") as lk:
-            fcntl.flock(lk, fcntl.LOCK_EX)
-            try:
-                if self.is_running():
-                    return
-                if not (self.pgdata / "PG_VERSION").exists():
-                    self._initdb()
-                self._start()
-                if not self.is_running():
-                    raise InitRefused(f"the embedded Postgres started but does not answer on {self.socket_file()} — "
-                                      f"log: {self.log_file()} — see SETUP.md#postgres")
-            finally:
-                fcntl.flock(lk, fcntl.LOCK_UN)
+        with platform_ops.locked(lock):
+            if self.is_running():
+                return
+            if not (self.pgdata / "PG_VERSION").exists():
+                self._initdb()
+            self._start()
+            if not self.is_running():
+                raise InitRefused(f"the embedded Postgres started but does not answer on {self.socket_file()} — "
+                                  f"log: {self.log_file()} — see SETUP.md#postgres")
 
     def _process_exists(self) -> bool:
         """Whether a postmaster process exists for this data dir — `stop()`'s own predicate, deliberately NOT

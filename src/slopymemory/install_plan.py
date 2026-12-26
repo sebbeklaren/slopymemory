@@ -15,6 +15,7 @@ import sys
 import tomllib
 from pathlib import Path
 
+from . import platform_ops
 from . import install_steps as st
 from . import harnesses as hs
 
@@ -149,7 +150,7 @@ def plan(venv: Path, home: Path, *, harness: bool = True, postgres: str | None =
     downloads.append(_packages(lock, cache))
     writes.append(str(cache or _uv_cache()))
     from . import command_link as cl
-    link_target = venv / "bin" / "slopymem"
+    link_target = platform_ops.venv_bin(venv) / platform_ops.exe("slopymem")
     link_state = cl.state(cl.bin_dir(), link_target)
     if link_state in ("absent", "stale"):
         writes.append(str(cl.bin_dir()))
@@ -168,7 +169,7 @@ def plan(venv: Path, home: Path, *, harness: bool = True, postgres: str | None =
                      else [str(home / "pg") + " (only if the embedded one is chosen)"]),
           "note": ("PostgreSQL 18 + pgvector from a package, under the home" if postgres == "embedded" else
                    "the system Postgres gets one database per store, and a scratch database to verify it")}
-    launcher = str(venv / "bin" / "slopymem-mcp")
+    launcher = str(platform_ops.venv_bin(venv) / platform_ops.exe("slopymem-mcp"))
     found = [h for h in (hs.KNOWN if known is None else known) if h.detect()] if harness else []
     return {"schema": SCHEMA, "version": _version(), "home": str(home), "venv": str(venv),
             "launcher": launcher, "unattended_flag": "--yes",

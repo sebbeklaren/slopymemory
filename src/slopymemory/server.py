@@ -2,14 +2,13 @@
 outlive the session), wait for it under a start lock (two launchers → one server), stop it on request.
 The server binds its port only after the embedder is loaded, so "answers HTTP" means "ready"."""
 from __future__ import annotations
-import fcntl
 import http.client
 import os
 import signal
 import subprocess
 import time
 from pathlib import Path
-from . import backups, paths
+from . import backups, paths, platform_ops
 from .embedded_pg import EmbeddedPostgres
 from .provision import InitRefused
 from .store import Store
@@ -64,20 +63,20 @@ def server_command(store: Store) -> list[str]:
 
 
 # The servers this process started, by pid. The handle is KEPT for the life of this process: the child is
-# detached on purpose (a new session; it outlives us), and a Popen dropped while its child runs is a
+# detached on purpose (it outlives us), and a Popen dropped while its child runs is a
 # ResourceWarning that says exactly that — holding it is the honest way to have no warning.
 _spawned: dict[int, subprocess.Popen] = {}
 
 
 def spawn_detached(store: Store) -> subprocess.Popen:
-    """Start the server in its own session and RETURN the Popen: the caller polls it, so a server that
+    """Start the server detached from us and RETURN the Popen: the caller polls it, so a server that
     dies at once is reported at once, with its exit code."""
     store.log_file().parent.mkdir(parents=True, exist_ok=True)
     store.path().mkdir(parents=True, exist_ok=True)
     env = {**os.environ, **store.server_env()}
     with open(store.log_file(), "ab") as log:
-        p = subprocess.Popen(server_command(store), env=env, cwd=store.path(), stdin=subprocess.DEVNULL,
-                             stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        p = platform_ops.popen_detached(server_command(store), env=env, cwd=store.path(),
+                                        stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
     _spawned[p.pid] = p
     return p
 
@@ -86,35 +85,31 @@ def ensure_up(store: Store, deadline_s: float = DEADLINE_S) -> None:
     if probe(store.port):
         return
     store.path().mkdir(parents=True, exist_ok=True)
-    with open(store.lock_file(), "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)          # the second caller waits here while the first starts
-        try:
-            p = None
-            if not probe(store.port):
-                if store.postgres == "embedded":          # the server's database must be answering before the server is
-                    try:
-                        EmbeddedPostgres(paths.embedded_pg_dir()).ensure_running()
-                    except InitRefused as e:              # names the tool's reason and #postgres; the store is added here
-                        raise ServerNotUp(f"store {store.name}: {e}") from e
+    with platform_ops.locked(store.lock_file()):     # the second caller waits here while the first starts
+        p = None
+        if not probe(store.port):
+            if store.postgres == "embedded":          # the server's database must be answering before the server is
                 try:
-                    if backups.needed(store):             # first start on new code: the data is copied before it can change
-                        backups.dump(store)
-                except backups.BackupFailed as e:
-                    raise ServerNotUp(f"store {store.name}: not started on the new code — the backup failed: {e} "
-                                      f"— see SETUP.md#update") from e
-                p = spawn_detached(store)
-            t0 = time.monotonic()
-            while time.monotonic() - t0 < deadline_s:
-                if probe(store.port):
-                    if p is not None:
-                        backups.mark(store)
-                    return
-                if p is not None and p.poll() is not None:
-                    raise _died(store, p.returncode)
-                time.sleep(0.25)
-            raise _timed_out(store, deadline_s)
-        finally:
-            fcntl.flock(lock, fcntl.LOCK_UN)
+                    EmbeddedPostgres(paths.embedded_pg_dir()).ensure_running()
+                except InitRefused as e:              # names the tool's reason and #postgres; the store is added here
+                    raise ServerNotUp(f"store {store.name}: {e}") from e
+            try:
+                if backups.needed(store):             # first start on new code: the data is copied before it can change
+                    backups.dump(store)
+            except backups.BackupFailed as e:
+                raise ServerNotUp(f"store {store.name}: not started on the new code — the backup failed: {e} "
+                                  f"— see SETUP.md#update") from e
+            p = spawn_detached(store)
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < deadline_s:
+            if probe(store.port):
+                if p is not None:
+                    backups.mark(store)
+                return
+            if p is not None and p.poll() is not None:
+                raise _died(store, p.returncode)
+            time.sleep(0.25)
+        raise _timed_out(store, deadline_s)
 
 
 def pid_on_port(port: int) -> int | None:

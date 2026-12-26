@@ -7,7 +7,6 @@ and never raised: an optional check must never break the tool that runs it."""
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import importlib.metadata as md
 import json
 import os
@@ -20,7 +19,7 @@ from pathlib import Path
 
 import tomli_w
 
-from . import paths
+from . import paths, platform_ops
 
 DAY = 24 * 3600
 TIMEOUT_S = 3
@@ -172,39 +171,27 @@ def _hold(path: Path):
         yield False
         return
     try:
-        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        os.close(os.open(path, os.O_RDWR | os.O_CREAT, 0o600))     # created owner-only, before it is locked
     except OSError:
         yield False
         return
-    try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            yield False
-            return
-        yield True
-    finally:
-        os.close(fd)                                    # closing releases the flock
+    with platform_ops.locked(path, blocking=False) as held:
+        yield held
 
 
 def wait_for_update(timeout_s: float = 60) -> bool:
     """True when no update holds the lock (at once when there is no lock file); False after timeout_s."""
-    try:
-        fd = os.open(lock_file(), os.O_RDONLY)
-    except OSError:
-        return True
-    try:
-        deadline = time.monotonic() + timeout_s
-        while True:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-                return True
-            except OSError:
-                if time.monotonic() >= deadline:
-                    return False
-                time.sleep(0.2)
-    finally:
-        os.close(fd)
+    deadline = time.monotonic() + timeout_s
+    while True:
+        try:
+            with platform_ops.locked(lock_file(), shared=True, blocking=False) as free:
+                if free:
+                    return True
+        except OSError:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.2)
 
 
 def launchers_alive(exclude: set[int]) -> list[int]:
@@ -268,9 +255,9 @@ def refresh(now: float | None = None, run=subprocess.run) -> dict:
     latest, error = None, None
     try:
         # Never a prompt: no terminal, no ssh question, no credential helper asking — a background check that
-        # needs one simply fails. Its own session, so a timeout's kill takes ssh with it.
+        # needs one simply fails. Its own group, so a timeout's kill takes ssh with it.
         out = run(["git", "ls-remote", "--tags", "--refs", info["remote"]], capture_output=True, text=True,
-                  timeout=TIMEOUT_S, stdin=subprocess.DEVNULL, start_new_session=True,
+                  timeout=TIMEOUT_S, stdin=subprocess.DEVNULL, **platform_ops.own_group_kwargs(),
                   env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes"})
         if out.returncode != 0:
             first = (out.stderr or "").strip().splitlines()
@@ -355,7 +342,7 @@ def retry_due(latest: str) -> bool:
 
 def spawn_auto_run(pid: int, popen=subprocess.Popen) -> bool:
     """At a launcher's start (and its exit, if a newer release appeared meanwhile): start `slopymem update --auto-run`
-    detached (its own session, output appended to logs/update.log), only when automatic updates are on and a newer
+    detached (it outlives the launcher, output appended to logs/update.log), only when automatic updates are on and a newer
     release is known. The run waits until no launcher is alive. True when started; never raises — a launcher must
     not fail on an optional step."""
     try:
@@ -364,8 +351,10 @@ def spawn_auto_run(pid: int, popen=subprocess.Popen) -> bool:
         log = paths.logs_dir() / "update.log"
         log.parent.mkdir(parents=True, exist_ok=True)
         with open(log, "a") as out:                    # the child keeps its own copy of the descriptor
-            popen([str(paths.venv_python().parent / "slopymem"), "update", "--auto-run", "--after-pid", str(pid)],
-                  stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+            platform_ops.popen_detached(
+                [str(paths.venv_python().parent / platform_ops.exe("slopymem")), "update", "--auto-run",
+                 "--after-pid", str(pid)],
+                popen=popen, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
         return True
     except Exception:
         return False

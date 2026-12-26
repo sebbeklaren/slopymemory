@@ -11,7 +11,7 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
-from . import embedded_pg, install_steps, paths, server as srv
+from . import embedded_pg, install_steps, paths, platform_ops, server as srv
 from .embedded_pg import EmbeddedPostgres
 from .harnesses import status as harness_status
 from .provision import InitRefused, SystemPostgres, TEMPLATE_HINT
@@ -466,16 +466,21 @@ def _local_paths(roots: list[Path] | None = None) -> Finding:
     return Finding(not hits, "; ".join(hits) or f"no machine-local path or private mailbox in {len(roots)} packages ({', '.join(r.name for r in roots)})")
 
 
+_VENV = Path("~/.slopymemory/venv")
+_PY = (platform_ops.venv_bin(_VENV) / platform_ops.exe("python")).as_posix()
+_PACKAGES = platform_ops.site_packages(_VENV).as_posix()
+_PG_CTL = f"{_PACKAGES}/embedded_postgres/pginstall/bin/{platform_ops.exe('pg_ctl')}"
+
 CHECKS: list[Check] = [
     Check("python", "the command or the launcher fails to start, or finds no stores where they were installed",
           "Python 3.13+ and the venv interpreter exist; which home is in use and why — SLOPYMEM_HOME when set, else the parent "
           "of the venv this interpreter runs from when that is a slopymemory home (~/.slopymemory itself, or it holds a registry "
           "or a stores dir), else ~/.slopymemory. The launcher a harness starts has no SLOPYMEM_HOME, so an install put "
           "elsewhere is found by that layout, not by the variable",
-          "ls ~/.slopymemory/venv/bin/python; python3 --version; echo ${SLOPYMEM_HOME:-unset}", "re-run the installer or the dev install script; "
+          f"ls {_PY}; python3 --version; echo ${{SLOPYMEM_HOME:-unset}}", "re-run the installer or the dev install script; "
           "to use an install elsewhere from a shell, export SLOPYMEM_HOME=<that home>", _python),
     Check("package", "import errors on start", "slopymemory and the substrate are installed in the venv",
-          "~/.slopymemory/venv/bin/python -c 'import slopymemory, agent_memory'", "re-run the install", _package),
+          f"{_PY} -c 'import slopymemory, agent_memory'", "re-run the install", _package),
     Check("postgres", "init fails or a server dies on start",
           "each backend in use: the embedded Postgres under ~/.slopymemory/pg (running or not — the doctor never starts it; pgvector; data size) when its data dir exists or a store is on it; "
           "the system Postgres (reachable, pgvector, template/superuser/CREATEDB) when a store is on it or nothing exists yet; one database per store on its own backend. "
@@ -483,7 +488,7 @@ CHECKS: list[Check] = [
           "slopymem list; ls ~/.slopymemory/pg; tail ~/.slopymemory/pg/log; psql -d postgres -Atc \"select 1 from pg_available_extensions where name='vector'\"",
           "embedded: read ~/.slopymemory/pg/log, re-run the install if the wheel is missing; to stop it manually "
           "(no `slopymem stop` verb for it yet): "
-          "~/.slopymemory/venv/lib/python3.13/site-packages/embedded_postgres/pginstall/bin/pg_ctl -D ~/.slopymemory/pg -m fast stop; "
+          f"{_PG_CTL} -D ~/.slopymemory/pg -m fast stop; "
           "system: install pgvector / the template; a missing database: `slopymem init` or adopt with `link`", _postgres),
     Check("model", "no server starts (online or offline), or every retrieval comes back subtly wrong",
           "the two snapshot DIRECTORIES the embedder loads from, and nothing else, are in the Hugging Face cache with their files: "
@@ -524,7 +529,7 @@ CHECKS: list[Check] = [
     Check("local-paths", "a leak of the author's machine into the package",
           "no file of the two installed packages (slopymemory and agent_memory) contains a home path (/home/<user>, /Users/<user>) "
           "or a private mailbox; a hit names the file and the shape",
-          "grep -rE '/home/[A-Za-z]|/Users/[A-Za-z]|@(gmail|outlook|hotmail|yahoo|icloud|proton)' ~/.slopymemory/venv/lib/python3.13/site-packages/slopymemory ~/.slopymemory/venv/lib/python3.13/site-packages/agent_memory",
+          f"grep -rE '/home/[A-Za-z]|/Users/[A-Za-z]|@(gmail|outlook|hotmail|yahoo|icloud|proton)' {_PACKAGES}/slopymemory {_PACKAGES}/agent_memory",
           "report it — the repository's scanner missed it", _local_paths),
 ]
 

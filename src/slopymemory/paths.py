@@ -6,6 +6,7 @@ import os
 import sys
 from pathlib import Path
 from typing import Callable
+from . import platform_ops
 
 DEFAULT_HOME = Path.home() / ".slopymemory"
 
@@ -52,7 +53,8 @@ def embedded_pg_dir() -> Path:
 
 def venv_python() -> Path:
     """The interpreter the store servers run under (the slopymemory venv)."""
-    return Path(os.environ.get("SLOPYMEM_PYTHON", home() / "venv" / "bin" / "python")).expanduser()
+    return Path(os.environ.get("SLOPYMEM_PYTHON",
+                               platform_ops.venv_bin(home() / "venv") / platform_ops.exe("python"))).expanduser()
 
 
 class ConfigError(RuntimeError):
@@ -82,8 +84,8 @@ def write_atomic_with_mode(target: Path, text: str, mode: int | None, *,
       O_CREAT reuses that mode (the mode argument to `os.open` only applies when the file is actually
       created), so a leftover 0644 temp file would land its mode on the target through the rename. The
       leftover is removed first, and the temp file is always created fresh.
-    - `mode` is applied with `os.fchmod` on the open file descriptor BEFORE any content is written, not
-      with a `chmod` call after the rename — `fchmod` is not reduced by the umask (unlike the mode
+    - `mode` is applied with `fchmod` (`platform_ops.set_owner_only`) on the open file descriptor BEFORE any
+      content is written, not with a `chmod` call after the rename — `fchmod` is not reduced by the umask (unlike the mode
       argument to `os.open`), so the exact mode is never briefly the umask's wider one, and there is no
       window after the file holds content where a crash would leave it at the wrong mode.
 
@@ -103,7 +105,7 @@ def write_atomic_with_mode(target: Path, text: str, mode: int | None, *,
     try:
         try:
             if mode is not None:
-                os.fchmod(fd, mode)
+                platform_ops.set_owner_only(fd, mode)
         except BaseException:
             os.close(fd)
             raise

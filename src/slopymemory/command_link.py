@@ -1,10 +1,12 @@
 """`slopymem` on PATH without touching a shell rc file: a symlink `<bin>/slopymem` to the venv's own command, where
 `<bin>` is `$XDG_BIN_HOME`, else `~/.local/bin` — the folder uv itself installs into, usually on PATH already.
 
-Ours is a symlink whose target is a `…/venv/bin/slopymem`; anything else named `slopymem` there is someone else's and
-is never replaced or removed. Standard library only: `install.sh --plan` reads it on a bare interpreter."""
+Ours is a symlink whose target is a slopymemory venv's `slopymem` (`…/venv`, then its program folder); anything else
+named `slopymem` there is someone else's and is never replaced or removed. Standard library only: `install.sh --plan` reads it on a bare interpreter."""
 import os
 from pathlib import Path
+
+from . import platform_ops
 
 NAME = "slopymem"
 
@@ -19,7 +21,8 @@ def _ours(link: Path) -> bool:
     if not link.is_symlink():
         return False
     t = Path(os.readlink(link))
-    return t.name == NAME and t.parent.name == "bin" and t.parent.parent.name == "venv"
+    venv = t.parent.parent
+    return venv.name == "venv" and t == platform_ops.venv_bin(venv) / platform_ops.exe(NAME)
 
 
 def state(bin: Path, target: Path) -> str:

@@ -7,7 +7,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
-from .. import SERVER_NAME, paths
+from .. import SERVER_NAME, paths, platform_ops
 
 LEGACY_NAME = "memory"      # what installs before the distinct name registered the launcher as
 
@@ -146,13 +146,13 @@ class Harness:
 
 
 def launcher_path() -> str:
-    return str(paths.venv_python().parent / "slopymem-mcp")
+    return str(paths.venv_python().parent / platform_ops.exe("slopymem-mcp"))
 
 
 def hook_command() -> str:
     """The session-start hook's command: the venv's own `slopymem`, so it never depends on PATH."""
     from . import claude_hook
-    return claude_hook.command(str(paths.venv_python().parent / "slopymem"))
+    return claude_hook.command(str(paths.venv_python().parent / platform_ops.exe("slopymem")))
 
 
 def _waiting(what: str, h: "Harness") -> None:

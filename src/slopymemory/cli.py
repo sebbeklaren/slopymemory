@@ -11,7 +11,7 @@ import sys
 import tomllib
 from pathlib import Path
 import psycopg
-from . import embedded_pg, harness_memory as hm, install_steps, paths, server as srv
+from . import embedded_pg, harness_memory as hm, install_steps, paths, platform_ops, server as srv
 from . import checks, updates
 from .checks import run_all
 from .embedded_pg import EmbeddedPostgres
@@ -762,7 +762,7 @@ def cmd_uninstall(a) -> int:
     offer_files = [(h, h.instructions_file()) for h in harnesses.KNOWN if h.instructions_file is not None
                    and harnesses.offer_line_state(h.instructions_file(), h.offer_line) != "absent"]
     from . import command_link as cl
-    link_bin, link_target = cl.bin_dir(), venv / "bin" / "slopymem"
+    link_bin, link_target = cl.bin_dir(), platform_ops.venv_bin(venv) / platform_ops.exe("slopymem")
     has_link = cl.state(link_bin, link_target) == "present"
     from .harnesses import claude_hook
     hook_files = [(h, h.session_hook()) for h in harnesses.KNOWN if h.session_hook is not None
@@ -848,7 +848,7 @@ def cmd_uninstall(a) -> int:
             # The uninstall ENDS here: pg_ctl and the postmaster binary live in the venv, and removing it under a
             # postmaster that did not stop leaves a cluster nobody can stop cleanly. Nothing after this point is
             # removed (the registrations, the logs, the registry, the venv); what was already done above is printed.
-            pg_ctl = (embedded_pg.BIN / "pg_ctl") if embedded_pg.BIN else venv / "lib" / "python3.13" / "site-packages" / "embedded_postgres" / "pginstall" / "bin" / "pg_ctl"
+            pg_ctl = (embedded_pg.BIN / "pg_ctl") if embedded_pg.BIN else platform_ops.site_packages(venv) / "embedded_postgres" / "pginstall" / "bin" / platform_ops.exe("pg_ctl")
             return fail(f"the embedded Postgres did not stop: {e}\n"
                         f"nothing more was removed — the venv is KEPT, pg_ctl lives in it. Stop the cluster by hand:\n"
                         f"  {pg_ctl} -D {pgdir} -m fast stop\n"
