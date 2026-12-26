@@ -3,7 +3,6 @@ home. They catch a harness changing the commands or config layout slopymemory re
 before a user does. Opt-in — SLOPYMEM_CONTRACT=1 — because they run real harness CLIs; scripts/compat_check.py runs
 them. A harness not installed here is skipped, and says so."""
 import os
-import pwd
 import shutil
 import subprocess
 from pathlib import Path
@@ -12,6 +11,8 @@ import pytest
 
 from slopymemory import harnesses
 from slopymemory.harnesses import claude_code, codex
+
+pytestmark = pytest.mark.linux_only          # the throwaway-home guard reads the account's real home from `pwd`
 
 opt_in = pytest.mark.skipif(os.environ.get("SLOPYMEM_CONTRACT") != "1",
                             reason="contract tests run real harness CLIs: set SLOPYMEM_CONTRACT=1 (compat_check.py does)")
