@@ -1,5 +1,6 @@
 """The end-to-end client (scripts/e2e_stdio.py): its assertions on canned payloads, and its whole run through the real
 launcher against the fake server's canned store — no database, no model. The real thing runs in CI's container job."""
+import shlex
 import os, sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -107,7 +108,7 @@ def test_the_rules_keep_memories_anonymous():
 
 # --- the whole run: the real launcher, the fake server's canned store -------------------------------------------------
 
-LAUNCHER = f"{sys.executable} -m slopymemory.launcher"
+LAUNCHER = shlex.join([sys.executable, "-m", "slopymemory.launcher"])
 
 
 @pytest.fixture
@@ -116,7 +117,7 @@ def canned_store(tmp_home, tmp_path, monkeypatch):
     Yields the project directory; stops the server the launcher started."""
     project = tmp_path / "proj"; project.mkdir()
     monkeypatch.setenv("SLOPYMEM_FAKE_PG", "1")
-    monkeypatch.setenv("SLOPYMEM_SERVER_CMD", f"{sys.executable} {FAKE}")
+    monkeypatch.setenv("SLOPYMEM_SERVER_CMD", shlex.join([sys.executable, str(FAKE)]))
     monkeypatch.setenv("FAKE_MCP_MEMORY", "1")
     yield project
     if Store.exists("proj"):

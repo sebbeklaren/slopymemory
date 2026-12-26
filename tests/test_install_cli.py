@@ -6,6 +6,9 @@ import pytest
 from slopymemory import cli, harnesses, paths, install_steps, provision, server as srv, platform_ops
 from slopymemory.harnesses import Harness
 from slopymemory.store import Store
+from portable import task_gap
+
+COMMAND_LINK = "the command link is a symlink; Windows gets a .cmd shim later in the plan"
 
 
 class FakePg:
@@ -602,6 +605,7 @@ def _bin(tmp_path, monkeypatch, on_path=True):
     return b
 
 
+@task_gap(COMMAND_LINK)
 def test_link_command_asks_links_and_is_idempotent(tmp_home, tmp_path, monkeypatch):
     b = _bin(tmp_path, monkeypatch)
     target = platform_ops.venv_program(tmp_home / "venv", "slopymem")
@@ -614,12 +618,14 @@ def test_link_command_asks_links_and_is_idempotent(tmp_home, tmp_path, monkeypat
     assert any(l.strip() == f"The command: slopymem (linked in {b})" for l in harnesses.summary())
 
 
+@task_gap(COMMAND_LINK)
 def test_link_command_says_how_when_the_folder_is_not_on_path(tmp_home, tmp_path, monkeypatch):
     b = _bin(tmp_path, monkeypatch, on_path=False)
     code, out = run(["link-command", "--yes"])
     assert code == 0 and f"{b} is not on your PATH" in out and f'export PATH="{b}:$PATH"' in out
 
 
+@task_gap(COMMAND_LINK)
 def test_link_command_declined_or_foreign_is_not_a_failure(tmp_home, tmp_path, monkeypatch):
     b = _bin(tmp_path, monkeypatch)
     code, out = run(["link-command"], stdin="n\n")
@@ -629,6 +635,7 @@ def test_link_command_declined_or_foreign_is_not_a_failure(tmp_home, tmp_path, m
     assert code == 0 and "not slopymemory's" in out and (b / "slopymem").read_text() == "theirs"
 
 
+@task_gap(COMMAND_LINK)
 def test_uninstall_lists_and_removes_the_command_link_but_never_a_foreign_one(tmp_home, tmp_path, monkeypatch, fake_pg):
     monkeypatch.setenv("HOME", str(tmp_path)); monkeypatch.setattr(harnesses, "KNOWN", [])   # never the real harnesses
     _installed_home(tmp_home, tmp_path, monkeypatch, fake_pg)
@@ -640,6 +647,7 @@ def test_uninstall_lists_and_removes_the_command_link_but_never_a_foreign_one(tm
     assert f"removed the command link {b / 'slopymem'}" in out and not (b / "slopymem").is_symlink()
 
 
+@task_gap(COMMAND_LINK)
 def test_a_no_at_install_time_is_remembered_and_an_explicit_run_asks_again(tmp_home, tmp_path, monkeypatch):
     """`slopymem update` re-runs the installer: a user who said no is not asked on every update, not even under --yes;
     `slopymem link-command` typed by hand asks again."""
@@ -675,6 +683,7 @@ def test_link_command_existing_only_with_no_link_makes_none_and_asks_nothing(tmp
     assert code == 0 and (b / "slopymem").read_text() == "theirs"
 
 
+@task_gap(COMMAND_LINK)
 def test_link_command_existing_only_repoints_a_stale_link_of_ours(tmp_home, tmp_path, monkeypatch):
     b = _bin(tmp_path, monkeypatch); b.mkdir()
     (b / "slopymem").symlink_to(platform_ops.venv_program(tmp_path / "old" / "venv", "slopymem"))
@@ -719,6 +728,7 @@ def test_uninstall_removes_the_marks_that_only_an_update_may_carry_and_keeps_the
     assert Store.exists("one") and Store.exists("two")
 
 
+@task_gap(COMMAND_LINK)
 def test_link_command_words_the_stale_question_as_a_replacement(tmp_home, tmp_path, monkeypatch):
     b = _bin(tmp_path, monkeypatch); b.mkdir()
     old = platform_ops.venv_program(tmp_path / "old" / "venv", "slopymem")

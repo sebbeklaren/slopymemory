@@ -426,7 +426,7 @@ def test_nothing_the_user_reads_calls_the_substrate_vendored_or_exported():
     root = Path(__file__).resolve().parent.parent
     files = [*(root / "src").rglob("*.py"), root / "SETUP.md", root / "README.md", root / "pyproject.toml"]
     stale = re.compile(r"vendored|export scanner|the export\b|maintainers' export")
-    hits = [f"{f.relative_to(root)}:{i}" for f in files for i, line in enumerate(f.read_text().splitlines(), 1)
+    hits = [f"{f.relative_to(root)}:{i}" for f in files for i, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1)
             if stale.search(line)]
     assert not hits, hits
     assert not (root / "EXPORT.txt").exists()

@@ -4,6 +4,9 @@ import os
 from pathlib import Path
 import pytest
 from slopymemory import command_link as cl
+from portable import task_gap
+
+COMMAND_LINK = "the command link is a symlink; Windows gets a .cmd shim later in the plan"
 
 
 @pytest.fixture
@@ -20,6 +23,7 @@ def test_bin_dir_is_xdg_bin_home_else_local_bin(monkeypatch, tmp_path):
     assert cl.bin_dir() == tmp_path / ".local" / "bin"
 
 
+@task_gap(COMMAND_LINK)
 def test_a_missing_bin_folder_is_created_and_the_link_is_ours(tmp_path, venv_cmd):
     b = tmp_path / "bin"
     assert cl.state(b, venv_cmd) == "absent"
@@ -29,6 +33,7 @@ def test_a_missing_bin_folder_is_created_and_the_link_is_ours(tmp_path, venv_cmd
     assert cl.ensure(b, venv_cmd) is False
 
 
+@task_gap(COMMAND_LINK)
 def test_a_link_to_an_older_venv_is_stale_and_replaced(tmp_path, venv_cmd):
     b = tmp_path / "bin"; b.mkdir()
     (b / "slopymem").symlink_to(tmp_path / "old" / "venv" / "bin" / "slopymem")     # dangling, an older home
@@ -55,6 +60,7 @@ def test_a_bin_path_that_is_a_file_is_blocked(tmp_path, venv_cmd):
         cl.ensure(b, venv_cmd)
 
 
+@task_gap(COMMAND_LINK)
 def test_remove_takes_only_our_link(tmp_path, venv_cmd):
     b = tmp_path / "bin"
     cl.ensure(b, venv_cmd)

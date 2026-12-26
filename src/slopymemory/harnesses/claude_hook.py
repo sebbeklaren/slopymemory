@@ -6,7 +6,7 @@ import json
 import stat
 from pathlib import Path
 
-from .. import paths
+from .. import paths, platform_ops
 
 SUFFIX = "slopymem session-notice"
 EVENT = "SessionStart"
@@ -37,7 +37,7 @@ def _load(f: Path) -> dict:
 
 def _ours(group) -> bool:
     handlers = group.get("hooks") if isinstance(group, dict) else None
-    return isinstance(handlers, list) and any(isinstance(h, dict) and str(h.get("command", "")).endswith(SUFFIX)
+    return isinstance(handlers, list) and any(isinstance(h, dict) and str(h.get("command", "")).endswith((SUFFIX, f"{platform_ops.exe('slopymem')} session-notice"))
                                               for h in handlers)
 
 

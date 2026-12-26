@@ -176,7 +176,8 @@ def port_owner(port: int) -> int | None:
     if IS_WINDOWS:
         import psutil
         listening = {c.laddr.ip: c.pid for c in psutil.net_connections(kind="tcp4")
-                     if c.status == psutil.CONN_LISTEN and c.laddr.port == port}
+                     if c.status == psutil.CONN_LISTEN and c.laddr.port == port
+                     and psutil.pid_exists(c.pid)}                          # the table outlives an ended process briefly
         return listening.get("127.0.0.1") or listening.get("0.0.0.0")       # a wildcard listener answers there too
     try:
         out = subprocess.run(["ss", "-ltnp"], capture_output=True, text=True, check=False).stdout
