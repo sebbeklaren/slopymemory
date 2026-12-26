@@ -1,7 +1,8 @@
-# Three jobs on every push and pull request:
+# Four jobs on every push and pull request:
 #   scan          the public scanner over the tree and the history (secrets, home paths, private mailboxes, session trailers)
 #   unit          the test suite against a pgvector service — the wiring, and the substrate's own tests on a
 #                 *_test database; the model-dependent tests (marked `embed`) are left to the end-to-end job
+#   unit-windows  the same suite on Windows, without what needs a Postgres, the model or a Linux tool
 #   e2e-embedded  the stranger's path, verbatim: ./install.sh on a bare runner (embedded Postgres, no harness), then a
 #                 real session through the launcher over stdio — memory_init, twelve saves, a retrieve that must bring
 #                 the TEXT back — then the doctor
@@ -50,6 +51,18 @@ jobs:
           psql -d slopymem_substrate_test -c 'create extension vector'
           psql -d slopymem_template -c 'create extension vector' -c 'alter database slopymem_template is_template true'
       - run: .venv/bin/python -m pytest -q -m "not embed"
+
+  unit-windows:
+    runs-on: windows-latest                  # not pinned: the runner a Windows user is closest to
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          enable-cache: true
+      - run: uv python install 3.13
+      - run: uv sync --frozen --extra dev --python 3.13
+      - run: .venv\Scripts\python -m pytest -q -m "not embed and not pg and not substrate and not linux_only"
 
   e2e-embedded:
     runs-on: ubuntu-26.04

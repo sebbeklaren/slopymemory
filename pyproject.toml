@@ -38,7 +38,7 @@ explicit = true
 torch = { index = "pytorch-cpu" }
 
 [tool.pytest.ini_options]
-markers = ["pg: creates and drops a real database (slopymem_test_<pid>)", "embed: loads the real embedder", "substrate: the substrate's own tests (need a *_test database)"]
+markers = ["pg: creates and drops a real database (slopymem_test_<pid>)", "embed: loads the real embedder", "substrate: the substrate's own tests (need a *_test database)", "linux_only: needs a Linux tool or file (ss, /proc, install.sh)"]
 pythonpath = ["src"]
 asyncio_mode = "auto"
 
