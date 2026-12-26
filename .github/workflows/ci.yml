@@ -117,15 +117,21 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if (-not (Select-String -Quiet -Pattern 'postgres = "embedded"' "$env:SLOPYMEM_HOME\stores\proj\store.toml")) { Write-Output "the store is not on the embedded Postgres"; exit 1 }
       - name: stop the store and its Postgres, start them, and a new session brings a save back
+        # The first session's end may take the server and the cluster with it (the MCP SDK's Windows client; measured
+        # later in the plan), so both are started here from this shell first: then `stop` and the clean pg_ctl stop
+        # are exercised for real, and must say so.
         run: |
-          .venv\Scripts\slopymem stop proj
+          .venv\Scripts\slopymem start proj
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          .venv\Scripts\python -c "from slopymemory import paths; from slopymemory.embedded_pg import EmbeddedPostgres as E; print('embedded Postgres stopped:', E(paths.embedded_pg_dir()).stop())"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $out = .venv\Scripts\slopymem stop proj; $out
+          if ($LASTEXITCODE -or "$out" -ne "proj: stopped") { exit 1 }
+          $out = .venv\Scripts\python -c "from slopymemory import paths; from slopymemory.embedded_pg import EmbeddedPostgres as E; print('embedded Postgres stopped:', E(paths.embedded_pg_dir()).stop())"; $out
+          if ($LASTEXITCODE -or "$out" -ne "embedded Postgres stopped: True") { exit 1 }
           .venv\Scripts\slopymem start proj
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .venv\Scripts\python scripts\e2e_stdio.py --project "$env:RUNNER_TEMP\proj" --retrieve-only
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Select-String -Pattern "shut down|not properly|redo" "$env:SLOPYMEM_HOME\pg\log" | ForEach-Object { $_.Line }
       - name: the password is in no log
         run: |
           .venv\Scripts\python -c "import os, sys; from pathlib import Path; h = Path(os.environ['SLOPYMEM_HOME']); pw = (h / 'pg-password').read_text().strip().rsplit(':', 1)[1]; hits = [str(f) for f in h.rglob('*') if f.is_file() and f.name != 'pg-password' and (f.suffix in ('.log', '.jsonl') or f.name == 'log') and pw in f.read_text(errors='replace')]; print('files holding the password:', hits or 'none'); sys.exit(1 if hits else 0)"
