@@ -103,7 +103,7 @@ def popen_detached(args: list[str], *, popen=None, **kwargs):
     flags = detach_kwargs()
     if not IS_WINDOWS:
         return popen(args, **kwargs, **flags)
-    note = "broke away from the parent's job"
+    note = "broke away from the parent's job (an outer job may still hold it)"
     try:
         process = popen(args, **kwargs, **flags)
     except PermissionError:
@@ -178,7 +178,7 @@ def port_owner(port: int) -> int | None:
         listening = {c.laddr.ip: c.pid for c in psutil.net_connections(kind="tcp4")
                      if c.status == psutil.CONN_LISTEN and c.laddr.port == port}
         pid = listening.get("127.0.0.1") or listening.get("0.0.0.0")        # a wildcard listener answers there too
-        return None if pid is None or _ended(psutil, pid) else pid
+        return None if pid is None or ended(pid) else pid
     try:
         out = subprocess.run(["ss", "-ltnp"], capture_output=True, text=True, check=False).stdout
     except FileNotFoundError:
@@ -189,8 +189,12 @@ def port_owner(port: int) -> int | None:
     return None
 
 
-def _ended(psutil, pid: int) -> bool:
-    """Windows: the TCP table still names a process for a moment after it was ended."""
+def ended(pid: int) -> bool:
+    """Whether a process `port_owner` named has ended since. Windows only, where a process that is being ended can
+    still hold its port for a moment; False on Linux."""
+    if not IS_WINDOWS:
+        return False
+    import psutil
     try:
         psutil.Process(pid).cmdline()
     except psutil.NoSuchProcess:

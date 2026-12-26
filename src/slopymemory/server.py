@@ -134,6 +134,8 @@ def stop(store: Store, wait_s: float = 10.0) -> bool:
                                f"(a process of another user?) — see SETUP.md#servers")
         return False
     if not _owns(pid, store):
+        if platform_ops.ended(pid) and not probe(store.port):       # it ended between the two looks
+            return False
         raise RuntimeError(f"store {store.name}: port {store.port} is held by pid {pid}, which is not this store's "
                            f"server (command: {platform_ops.cmdline(pid).strip()[:120]}); not signalled — see SETUP.md#servers")
     platform_ops.stop_process(pid)

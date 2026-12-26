@@ -146,6 +146,17 @@ def test_stop_raises_when_the_server_ignores_sigterm_so_remove_cannot_drop_a_liv
     assert "did not exit" in str(e.value) and "4242" in str(e.value) and "SETUP.md#servers" in str(e.value)
 
 
+def test_stop_reads_a_server_that_ended_while_being_looked_at_as_not_running(tmp_home, free_port, monkeypatch):
+    """Windows: the port table names a process that is being ended; by the time its command line is read it is
+    gone. Nothing is running, so nothing is signalled and nothing is refused."""
+    st = Store(name="gone", dialect="coding", port=free_port, database="g", postgres="system"); st.save()
+    monkeypatch.setattr(server, "pid_on_port", lambda port: 4242)
+    monkeypatch.setattr(server, "_owns", lambda pid, store: False)
+    monkeypatch.setattr(server.platform_ops, "ended", lambda pid: True)
+    monkeypatch.setattr(server.platform_ops, "stop_process", lambda pid: pytest.fail("signalled"))
+    assert server.stop(st) is False
+
+
 def _http_fake(tmp_home):
     fake = tmp_home / "fake_server.py"
     fake.write_text(

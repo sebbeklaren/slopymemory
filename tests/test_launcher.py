@@ -7,7 +7,7 @@ from mcp.client.stdio import stdio_client
 from slopymemory.registry import Registry
 from slopymemory.store import Store
 from slopymemory import server
-from portable import task_gap
+from portable import assert_outlives_the_session, task_gap
 
 FAKE = str(Path(__file__).parent / "fake_mcp_server.py")
 
@@ -35,12 +35,12 @@ async def test_bridges_to_the_stores_server_starting_it_on_demand(tmp_home, tmp_
                     assert names == ["memory_ping", "memory_slow", "memory_session"]
                     res = await s.call_tool("memory_ping", {"text": "hi"})
                     assert res.content[0].text == "pong:hi"
-        assert server.probe(free_port), f"the server outlives the session; its log starts: {Store.load('repo').log_file().read_text(errors='replace')[:600]}"
         # The env-driven fakes this test relies on are production code paths; a launcher running with
         # any of them set must say so on stderr, once, so a stray variable in a user's shell is never silent.
         hook_lines = [l for l in errlog.read_text().splitlines() if "TEST HOOK active" in l]
         assert len(hook_lines) == 1 and "SLOPYMEM_CWD" in hook_lines[0] and "SLOPYMEM_SERVER_CMD" in hook_lines[0]
         assert "SLOPYMEM_FAKE_PG" not in hook_lines[0]
+        assert_outlives_the_session(server.probe(free_port), "the server outlives the session")
     finally:
         server.stop(Store.load("repo"))
 
@@ -377,8 +377,8 @@ async def test_a_server_crashed_under_the_session_is_restarted_and_reconnected_o
                     res = await asyncio.wait_for(s.call_tool("memory_ping", {"text": "two"}), 30)
                     assert not res.is_error, res.content[0].text
                     assert res.content[0].text == "pong:two"
-        assert server.probe(store.port), f"the reconnect started the server again; its log starts: {store.log_file().read_text(errors='replace')[:600]}"
         assert len(_reconnect_lines(errlog)) == 1, errlog.read_text()
+        assert_outlives_the_session(server.probe(store.port), "the reconnect started the server again")
     finally:
         server.stop(store)
 
@@ -583,7 +583,7 @@ def test_a_long_init_description_is_cut_to_the_cap_with_a_mark_not_silently():
 async def test_the_launcher_hashes_files_relative_to_the_project_root(tmp_home, tmp_path, free_port):
     import hashlib, json
     repo, store = _linked_store(tmp_path, free_port)
-    (repo / "src").mkdir(); (repo / "src" / "a.py").write_text("print(1)\n")
+    (repo / "src").mkdir(); (repo / "src" / "a.py").write_bytes(b"print(1)\n")          # the hash is of the bytes: no CRLF on Windows
     try:
         async with stdio_client(launcher_params(repo / "src", tmp_home, FAKE_MCP_FILES="new")) as (rd, wr):
             async with ClientSession(rd, wr) as s:

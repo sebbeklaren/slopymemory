@@ -24,3 +24,13 @@ def fake_program(folder, name: str, sh: str, cmd: str):
 def task_gap(reason: str):
     """A gap on Windows that a later task of the plan closes; strict, so that task has to take the mark away."""
     return pytest.mark.xfail(WINDOWS, reason=reason, strict=True)
+
+
+def assert_outlives_the_session(running: bool, message: str) -> None:
+    """A store server must outlive the session that started it. Under the MCP SDK's Windows client it does not: the
+    client ends its job object's members, the server among them, although its start accepted the job breakaway.
+    Whether a real harness does the same is measured later in the plan (a Scheduled Task starts the servers if so).
+    Call it last: on Windows a failure here reports the test as xfailed, the assertions before it having passed."""
+    if WINDOWS and not running:
+        pytest.xfail(f"the MCP SDK client's job object ends the store server with the session: {message}")
+    assert running, message
