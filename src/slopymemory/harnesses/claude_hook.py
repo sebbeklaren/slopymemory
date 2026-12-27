@@ -14,7 +14,8 @@ MATCHER = "startup"                 # a new session; resume/clear/compact would 
 
 
 def command(slopymem: str) -> str:
-    return f"{slopymem} session-notice"
+    """The hook's command as one string. Windows: the path quoted (it may hold a space)."""
+    return f'"{slopymem}" session-notice' if platform_ops.IS_WINDOWS else f"{slopymem} session-notice"
 
 
 def _load(f: Path) -> dict:
@@ -37,8 +38,17 @@ def _load(f: Path) -> dict:
 
 def _ours(group) -> bool:
     handlers = group.get("hooks") if isinstance(group, dict) else None
-    return isinstance(handlers, list) and any(isinstance(h, dict) and str(h.get("command", "")).endswith((SUFFIX, f"{platform_ops.exe('slopymem')} session-notice"))
-                                              for h in handlers)
+    return isinstance(handlers, list) and any(isinstance(h, dict) and _our_handler(h) for h in handlers)
+
+
+def _our_handler(h: dict) -> bool:
+    command, program = str(h.get("command", "")), platform_ops.exe("slopymem")
+    if command.endswith((SUFFIX, f"{program} session-notice")):
+        return True
+    if not platform_ops.IS_WINDOWS:
+        return False
+    return (command.endswith(f'{program}" session-notice')
+            or (command.endswith(program) and h.get("args") == ["session-notice"]))
 
 
 def state(f: Path, cmd: str) -> str:
@@ -54,7 +64,13 @@ def state(f: Path, cmd: str) -> str:
 
 
 def _entry(cmd: str) -> dict:
-    return {"matcher": MATCHER, "hooks": [{"type": "command", "command": cmd}]}
+    """The group written for `command()`'s string. Windows: Claude Code's exec form (`args`; 2.1.139 and later), which
+    spawns the program itself, with no shell. A command string there goes to Git Bash, or to PowerShell without it —
+    and PowerShell does not run a line that begins with a quoted path."""
+    handler = {"type": "command", "command": cmd}
+    if platform_ops.IS_WINDOWS and cmd.startswith('"') and cmd.endswith('" session-notice'):
+        handler = {"type": "command", "command": cmd[1:-len('" session-notice')], "args": ["session-notice"]}
+    return {"matcher": MATCHER, "hooks": [handler]}
 
 
 def _write(f: Path, data: dict) -> None:

@@ -141,6 +141,34 @@ jobs:
           & $env:VPY scripts\e2e_stdio.py --project "$env:RUNNER_TEMP\proj"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if (-not (Select-String -Quiet -Pattern 'postgres = "embedded"' "$env:SLOPYMEM_HOME\stores\proj\store.toml")) { Write-Output "the store is not on the embedded Postgres"; exit 1 }
+      - name: the slopymem.cmd shim and the session hook's program run under this home (a space and an Å)
+        # The shim install.ps1's link-command wrote, from cmd.exe and from PowerShell; then the hook entry as it goes
+        # into Claude Code's settings.json (exec form), spawned the same way, without a shell.
+        run: |
+          $shim = "$env:USERPROFILE\.local\bin\slopymem.cmd"
+          if (-not (Test-Path -LiteralPath $shim)) { Write-Output "FAIL: no $shim"; exit 1 }
+          $out = cmd.exe /d /c "`"$shim`" list"; $out
+          if ($LASTEXITCODE -or "$out" -notmatch 'proj') { Write-Output "FAIL: cmd.exe could not run the shim"; exit 1 }
+          $out = & $shim list; $out
+          if ($LASTEXITCODE -or "$out" -notmatch 'proj') { Write-Output "FAIL: PowerShell could not run the shim"; exit 1 }
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\no store" | Out-Null
+          $py = @'
+          import json, os, subprocess, sys
+          from pathlib import Path
+          from slopymemory import harnesses
+          from slopymemory.harnesses import claude_hook
+          temp = Path(os.environ["RUNNER_TEMP"])
+          settings = temp / "hook-settings.json"
+          claude_hook.ensure(settings, harnesses.hook_command())
+          hook = json.loads(settings.read_text(encoding="utf-8"))["hooks"]["SessionStart"][0]["hooks"][0]
+          print(ascii(hook))
+          done = subprocess.run([hook["command"], *hook["args"]], input=json.dumps({"cwd": str(temp / "no store")}).encode(),
+                                capture_output=True, timeout=60)
+          print(done.returncode, done.stdout, done.stderr)
+          sys.exit(0 if done.returncode == 0 and b"no memory store" in done.stdout else 1)
+          '@
+          $py | & $env:VPY -
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: the home, the password and the data are the user's alone (by SID), here and outside the profile
         # Everyone S-1-1-0, Authenticated Users S-1-5-11, Users S-1-5-32-545: by SID, since names are localized.
         # The profile already keeps others out, so a second home at a drive root (which lets Authenticated Users in

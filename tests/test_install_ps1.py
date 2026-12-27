@@ -149,3 +149,10 @@ def test_install_sh_spellings_of_postgres_and_source_reach_the_script(shell, for
     assert "-Postgres embedded" in last and f'-Source "{zip_}"' in last and "-NoHarness" in last, last
     assert f"the code: {zip_}" in r.stdout
     assert written() == []
+
+
+def test_link_command_judges_path_by_the_users_own_not_the_installers():
+    """The script puts uv's folder, which is also the command's, on its own PATH: link-command must see the PATH the
+    user has, or it never says the folder is missing from it."""
+    line = next(l for l in SCRIPT.read_text(encoding="ascii").splitlines() if "'link-command'" in l)
+    assert "-Env @{ PATH = $keep.PATH }" in line, line

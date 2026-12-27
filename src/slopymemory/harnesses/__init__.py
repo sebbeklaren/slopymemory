@@ -52,15 +52,15 @@ def ensure_offer_line(f: Path, line: str) -> str:
         # and leave the repo copy on the old line. The target keeps its mode, exactly, through the write.
         target = f.resolve()
         mode = target.stat().st_mode & 0o7777
-        lines = target.read_text(encoding="utf-8").split("\n")
+        lines = paths.read_keeping_crlf(target).split("\n")
         for i, existing in enumerate(lines):
             if existing.strip().startswith(OUR_PREFIXES):
-                lines[i] = line
+                lines[i] = line + ("\r" if existing.endswith("\r") else "")
                 break
         paths.write_atomic_with_mode(target, "\n".join(lines), mode)
         return "replaced"
     f.parent.mkdir(parents=True, exist_ok=True)
-    with open(f, "a", encoding="utf-8", newline="\n") as fh:
+    with open(f, "a", encoding="utf-8", newline=paths.line_ending(f)) as fh:
         fh.write(f"\n# slopymemory\n{line}\n")
     return "appended"
 
@@ -73,7 +73,7 @@ def remove_offer_line(f: Path) -> bool:
         return False
     target = f.resolve()
     mode = target.stat().st_mode & 0o7777
-    lines = target.read_text(encoding="utf-8").split("\n")
+    lines = paths.read_keeping_crlf(target).split("\n")
     for i, existing in enumerate(lines):
         if existing.strip().startswith(OUR_PREFIXES):
             start = i
@@ -149,10 +149,22 @@ def launcher_path() -> str:
     return str(paths.venv_python().parent / platform_ops.exe("slopymem-mcp"))
 
 
+def command_path() -> Path:
+    """The venv's own `slopymem`."""
+    return paths.venv_python().parent / platform_ops.exe("slopymem")
+
+
 def hook_command() -> str:
     """The session-start hook's command: the venv's own `slopymem`, so it never depends on PATH."""
     from . import claude_hook
-    return claude_hook.command(str(paths.venv_python().parent / platform_ops.exe("slopymem")))
+    return claude_hook.command(str(command_path()))
+
+
+def _run(cmd: list[str]) -> None:
+    """A harness's own command. OSError when it cannot be run as written (see platform_ops.batch_unsafe)."""
+    if why := platform_ops.batch_unsafe(cmd):
+        raise OSError(why)
+    subprocess.run(cmd, check=True)
 
 
 def _waiting(what: str, h: "Harness") -> None:
@@ -265,9 +277,10 @@ def _register_one(h: Harness, lp: str, yes: bool, confirm, existing_only: bool =
     if not confirm("run it?", yes):
         return 1, False
     try:
-        subprocess.run(cmd, check=True)
-    except (subprocess.CalledProcessError, FileNotFoundError) as e:
-        print(f"{h.name}: registration failed: {e} — see SETUP.md#harnesses", file=sys.stderr)
+        _run(cmd)
+    except (subprocess.CalledProcessError, OSError) as e:
+        by_hand = f"; by hand: {h.config_hint}" if platform_ops.batch_unsafe(cmd) else ""
+        print(f"{h.name}: registration failed: {e}{by_hand} — see SETUP.md#harnesses", file=sys.stderr)
         return 1, False
     step_rc = 0
     if h.instructions_file:
@@ -312,13 +325,13 @@ def _rename_step(h: Harness, lp: str, yes: bool, confirm) -> tuple[bool, bool]:
         return False, False
     add, remove = h.register_cmd(lp), h.unregister_cmd(old)
     try:
-        subprocess.run(add, check=True)
-    except (subprocess.CalledProcessError, FileNotFoundError) as e:
+        _run(add)
+    except (subprocess.CalledProcessError, OSError) as e:
         print(f"{h.name}: adding {SERVER_NAME!r} failed: {e}; still registered as {old!r} — see SETUP.md#harnesses", file=sys.stderr)
         return True, False
     try:
-        subprocess.run(remove, check=True)
-    except (subprocess.CalledProcessError, FileNotFoundError) as e:
+        _run(remove)
+    except (subprocess.CalledProcessError, OSError) as e:
         print(f"{h.name}: registered as {SERVER_NAME!r}, but removing {old!r} failed: {e}; both names now run the launcher — "
               f"remove the old one with: {' '.join(remove)} — see SETUP.md#harnesses", file=sys.stderr)
         return True, True
@@ -440,7 +453,7 @@ def summary() -> list[str]:
                           "slopymem harness-memory off")
 
     from .. import command_link as cl
-    if cl.state(cl.bin_dir(), paths.venv_python().parent / "slopymem") == "present":
+    if cl.state(cl.bin_dir(), command_path()) == "present":
         lines.append(f"  The command: slopymem (linked in {cl.bin_dir()})")
     lines.append("  To undo everything: slopymem uninstall  (your harness memory comes back exactly as it was)")
     lines.append("  A project gets memory the first time you accept the agent's offer, or with: slopymem init")
@@ -488,8 +501,8 @@ def unregister(h: Harness, launcher: str) -> int:
     cmd = h.unregister_cmd(name)
     print(f"{h.name}: {' '.join(cmd)}")
     try:
-        subprocess.run(cmd, check=True)
-    except (subprocess.CalledProcessError, FileNotFoundError) as e:
+        _run(cmd)
+    except (subprocess.CalledProcessError, OSError) as e:
         print(f"{h.name}: unregistering failed: {e} — see SETUP.md#harnesses", file=sys.stderr)
         return 1
     return 0

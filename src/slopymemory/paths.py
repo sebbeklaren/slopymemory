@@ -62,12 +62,34 @@ class ConfigError(RuntimeError):
     SETUP.md tells users to hand-edit these files, so a typo is an expected failure."""
 
 
+def line_ending(f: Path) -> str:
+    """The line ending the file uses, by its first line: "\\r\\n", else "\\n" (also for a file not there yet)."""
+    try:
+        with open(f, "rb") as fh:
+            return "\r\n" if fh.readline().endswith(b"\r\n") else "\n"
+    except OSError:
+        return "\n"
+
+
+def read_keeping_crlf(f: Path) -> str:
+    """The file's text with its CRLF line ends left in; without any, read as usual (every ending becomes "\\n")."""
+    with open(f, encoding="utf-8", newline="") as fh:
+        text = fh.read()
+    return text if "\r\n" in text else text.replace("\r", "\n")
+
+
+def _translation(target: Path, text: str) -> str:
+    """`newline=` for writing `text` over `target`: text that holds its own CRLF is written as it is, any other takes
+    the file's own ending."""
+    return "" if "\r\n" in text else line_ending(target)
+
+
 def write_atomic(f: Path, text: str) -> None:
     """Write `<file>.tmp` and rename it over the file, so a crash mid-write never leaves a half-written
-    registry or store.toml for every launcher on the machine to trip over."""
+    registry or store.toml for every launcher on the machine to trip over. A file that has CRLF line ends keeps them."""
     f.parent.mkdir(parents=True, exist_ok=True)
     tmp = f.with_name(f.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8", newline="\n")
+    tmp.write_text(text, encoding="utf-8", newline=_translation(f, text))
     os.replace(tmp, f)
 
 
@@ -89,6 +111,8 @@ def write_atomic_with_mode(target: Path, text: str, mode: int | None, *,
       argument to `os.open`), so the exact mode is never briefly the umask's wider one, and there is no
       window after the file holds content where a crash would leave it at the wrong mode.
 
+    The line ends stay the file's own (CRLF stays CRLF; a new file gets "\\n").
+
     A failure at any step (opening, writing, or the rename) removes the temp file and leaves `target`
     completely untouched — never a stray `.tmp`, never a partial write.
 
@@ -97,6 +121,7 @@ def write_atomic_with_mode(target: Path, text: str, mode: int | None, *,
     itself is enough to inject a failure.
     """
     target.parent.mkdir(parents=True, exist_ok=True)
+    newline = _translation(target, text)
     tmp = target.with_name(target.name + ".tmp")
     tmp.unlink(missing_ok=True)
     do_replace = replace if replace is not None else os.replace
@@ -109,7 +134,7 @@ def write_atomic_with_mode(target: Path, text: str, mode: int | None, *,
         except BaseException:
             os.close(fd)
             raise
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+        with os.fdopen(fd, "w", encoding="utf-8", newline=newline) as fh:
             fh.write(text)
         do_replace(tmp, target)
     except BaseException:

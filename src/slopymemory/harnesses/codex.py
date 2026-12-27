@@ -1,6 +1,7 @@
 import os, shutil, tomllib
 from pathlib import Path
 from . import Harness, SERVER_NAME, entry_named
+from .. import platform_ops
 
 
 def home() -> Path:
@@ -25,9 +26,9 @@ HARNESS = Harness(
     id="codex", name="Codex",
     detect=lambda: shutil.which("codex") is not None,
     registered=_registered,
-    register_cmd=lambda launcher: ["codex", "mcp", "add", SERVER_NAME, "--", launcher],
+    register_cmd=lambda launcher: [platform_ops.on_path("codex"), "mcp", "add", SERVER_NAME, "--", launcher],
     registered_as=_registered_as,
-    unregister_cmd=lambda name: ["codex", "mcp", "remove", name],
+    unregister_cmd=lambda name: [platform_ops.on_path("codex"), "mcp", "remove", name],
     config_hint="~/.codex/config.toml ($CODEX_HOME/config.toml when set) → [mcp_servers.slopymemory] command = \"<launcher>\" (shared by the CLI, the IDE extension and ChatGPT Desktop's Codex mode)",
     instructions_file=lambda: home() / "AGENTS.md",
 )

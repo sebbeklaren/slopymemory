@@ -139,6 +139,89 @@ def venv_program(venv: Path, name: str) -> Path:
     return venv_bin(venv) / exe(name)
 
 
+def command_file(name: str) -> str:
+    """The file that makes `name` a command in the user's bin folder. Linux: a symlink of that name. Windows: a
+    `.cmd` shim (a symlink there needs a right most users lack)."""
+    return f"{name}.cmd" if IS_WINDOWS else name
+
+
+def _shim(target: Path) -> bytes:
+    """The shim's content: one line that runs `target` with our arguments. cmd.exe reads a `.cmd` in the OEM code
+    page, so it is written in that; a path the page has no letters for goes by its short (8.3) form. Inside the quotes
+    only `%` means something to cmd in a file: doubled. OSError when neither form can be written."""
+    codec = f"cp{_oem_codepage()}"
+    for form in (lambda: target, lambda: short_path(target)):
+        line = '@"' + str(form()).replace("%", "%%") + '" %*\r\n'
+        try:
+            return line.encode(codec)
+        except UnicodeEncodeError:
+            pass
+        except LookupError:                                   # a code page Python does not know: ASCII alone is safe
+            codec = "ascii"
+            with contextlib.suppress(UnicodeEncodeError):
+                return line.encode(codec)
+    raise OSError(f"{target} cannot be written in the console's code page and Windows gives no short (8.3) path for it")
+
+
+def link_target(link: Path) -> Path | None:
+    """What a command file we could have made points to, else None. Linux: the symlink's target (followed or
+    dangling). Windows: the program of a `.cmd` whose one line is the shim's."""
+    try:
+        if not IS_WINDOWS:
+            return Path(os.readlink(link))
+        data = link.read_bytes()
+        try:
+            text = data.decode(f"cp{_oem_codepage()}", errors="replace")
+        except LookupError:
+            text = data.decode("ascii", errors="replace")
+    except OSError:
+        return None
+    m = re.fullmatch(r'@"([^"\r\n]+)" %\*(?:\r?\n)?', text)
+    return Path(m[1].replace("%%", "%")) if m else None
+
+
+def links_to(link: Path, target: Path) -> bool:
+    """Whether the command file is the one `write_link` would make for `target`."""
+    if not IS_WINDOWS:
+        return link_target(link) == Path(target)
+    try:
+        return link.read_bytes() == _shim(Path(target))
+    except OSError:
+        return False
+
+
+def write_link(link: Path, target: Path) -> None:
+    """Make (or replace, atomically) the command file `link` that runs `target`."""
+    content = _shim(Path(target)) if IS_WINDOWS else None     # before anything is touched: it can fail
+    tmp = link.with_name(f".{link.name}.slopymem-tmp")
+    tmp.unlink(missing_ok=True)
+    if content is None:
+        tmp.symlink_to(target)
+    else:
+        tmp.write_bytes(content)
+    os.replace(tmp, link)
+
+
+def path_hint(folder: Path) -> str:
+    """What to tell a user whose PATH lacks `folder`. Nothing is changed for them."""
+    if IS_WINDOWS:
+        return (f'{folder} is not on your PATH; add this folder to your user PATH (Settings > "Edit environment '
+                f'variables for your account" > Path > New), then open a new terminal: {folder}')
+    return f'{folder} is not on your PATH; add it in your shell\'s rc file: export PATH="{folder}:$PATH"'
+
+
+def batch_unsafe(cmd: list[str]) -> str | None:
+    """Why `cmd` cannot be run as written, else None. Windows runs a `.cmd` or `.bat` (npm's `claude`) through
+    cmd.exe, which reads the arguments again: `%` names a variable even inside quotes, and `&|<>^` split an argument
+    that Python did not need to quote (it quotes only for a space or a tab)."""
+    if not IS_WINDOWS or not cmd[0].lower().endswith((".cmd", ".bat")):
+        return None
+    for arg in cmd[1:]:
+        if "%" in arg or (set(arg) & set("&|<>^") and not set(arg) & set(" \t")):
+            return f"{cmd[0]} is a batch file, and cmd.exe would not pass {arg!r} on as written"
+    return None
+
+
 def site_packages(venv: Path) -> Path:
     """Where a venv (Python 3.13) keeps its packages."""
     return venv / "Lib" / "site-packages" if IS_WINDOWS else venv / "lib" / "python3.13" / "site-packages"

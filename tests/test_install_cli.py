@@ -3,12 +3,12 @@ temp home, a fake Postgres and fake harnesses. Nothing here touches the real hom
 import io, os, sys
 from pathlib import Path
 import pytest
+from slopymemory import command_link as cl
 from slopymemory import cli, harnesses, paths, install_steps, provision, server as srv, platform_ops
 from slopymemory.harnesses import Harness
 from slopymemory.store import Store
-from portable import task_gap
+from portable import WINDOWS
 
-COMMAND_LINK = "the command link is a symlink; Windows gets a .cmd shim later in the plan"
 
 
 class FakePg:
@@ -564,7 +564,8 @@ def test_register_adds_the_session_hook_once(tmp_home, tmp_path, monkeypatch):
     code, out = run(["register", "--detected", "--yes"])
     assert code == 0 and f"session-start hook added to {settings}" in out
     assert claude_hook.state(settings, harnesses.hook_command()) == "present"
-    assert harnesses.hook_command().endswith(f"{platform_ops.venv_program(Path('venv'), 'slopymem')} session-notice")
+    quote = '"' if WINDOWS else ""
+    assert harnesses.hook_command().endswith(f"{platform_ops.venv_program(Path('venv'), 'slopymem')}{quote} session-notice")
     h2, _ = _hook_harness(tmp_path, monkeypatch, ran, registered=True)
     code, out = run(["register", "--detected", "--yes"])
     assert code == 0 and "hook added" not in out
@@ -615,37 +616,34 @@ def _bin(tmp_path, monkeypatch, on_path=True):
     return b
 
 
-@task_gap(COMMAND_LINK)
 def test_link_command_asks_links_and_is_idempotent(tmp_home, tmp_path, monkeypatch):
     b = _bin(tmp_path, monkeypatch)
     target = platform_ops.venv_program(tmp_home / "venv", "slopymem")
     code, out = run(["link-command"], stdin="y\n")
-    assert code == 0 and f"put slopymem on your PATH: link {b / 'slopymem'} -> {target}?" in out
+    assert code == 0 and f"put slopymem on your PATH: link {cl.link(b)} -> {target}?" in out
     assert f"slopymem linked in {b}" in out and "not on your PATH" not in out
-    assert os.readlink(b / "slopymem") == str(target)
+    assert cl.points_to(cl.link(b)) == target
     code, out = run(["link-command", "--yes"])
     assert code == 0 and "already" in out
     assert any(l.strip() == f"The command: slopymem (linked in {b})" for l in harnesses.summary())
 
 
-@task_gap(COMMAND_LINK)
 def test_link_command_says_how_when_the_folder_is_not_on_path(tmp_home, tmp_path, monkeypatch):
     b = _bin(tmp_path, monkeypatch, on_path=False)
     code, out = run(["link-command", "--yes"])
-    assert code == 0 and f"{b} is not on your PATH" in out and f'export PATH="{b}:$PATH"' in out
+    assert code == 0 and f"{b} is not on your PATH" in out
+    assert (str(b) in out.rstrip().splitlines()[-1]) if WINDOWS else f'export PATH="{b}:$PATH"' in out
 
 
-@task_gap(COMMAND_LINK)
 def test_link_command_declined_or_foreign_is_not_a_failure(tmp_home, tmp_path, monkeypatch):
     b = _bin(tmp_path, monkeypatch)
     code, out = run(["link-command"], stdin="n\n")
-    assert code == 0 and "not linked; the command is" in out and not (b / "slopymem").exists()
-    b.mkdir(); (b / "slopymem").write_text("theirs")
+    assert code == 0 and "not linked; the command is" in out and not (cl.link(b)).exists()
+    b.mkdir(); (cl.link(b)).write_text("theirs")
     code, out = run(["link-command", "--yes"])
-    assert code == 0 and "not slopymemory's" in out and (b / "slopymem").read_text() == "theirs"
+    assert code == 0 and "not slopymemory's" in out and (cl.link(b)).read_text() == "theirs"
 
 
-@task_gap(COMMAND_LINK)
 def test_uninstall_lists_and_removes_the_command_link_but_never_a_foreign_one(tmp_home, tmp_path, monkeypatch, fake_pg):
     monkeypatch.setenv("HOME", str(tmp_path)); monkeypatch.setattr(harnesses, "KNOWN", [])   # never the real harnesses
     _installed_home(tmp_home, tmp_path, monkeypatch, fake_pg)
@@ -653,22 +651,21 @@ def test_uninstall_lists_and_removes_the_command_link_but_never_a_foreign_one(tm
     run(["link-command", "--yes"])
     code, out = run(["uninstall"], stdin="y\ny\n")
     head = out[:out.index("remove these?")]
-    assert code == 0 and f"the command link {b / 'slopymem'}" in head
-    assert f"removed the command link {b / 'slopymem'}" in out and not (b / "slopymem").is_symlink()
+    assert code == 0 and f"the command link {cl.link(b)}" in head
+    assert f"removed the command link {cl.link(b)}" in out and not (cl.link(b)).is_symlink()
 
 
-@task_gap(COMMAND_LINK)
 def test_a_no_at_install_time_is_remembered_and_an_explicit_run_asks_again(tmp_home, tmp_path, monkeypatch):
     """`slopymem update` re-runs the installer: a user who said no is not asked on every update, not even under --yes;
     `slopymem link-command` typed by hand asks again."""
     tmp_home.mkdir(exist_ok=True)
     b = _bin(tmp_path, monkeypatch)
     code, out = run(["link-command", "--installer"], stdin="n\n")
-    assert code == 0 and not (b / "slopymem").exists()
+    assert code == 0 and not (cl.link(b)).exists()
     code, out = run(["link-command", "--installer", "--yes"])
-    assert code == 0 and "you said no earlier" in out and "slopymem link-command" in out and not (b / "slopymem").exists()
+    assert code == 0 and "you said no earlier" in out and "slopymem link-command" in out and not (cl.link(b)).exists()
     code, out = run(["link-command"], stdin="y\n")
-    assert code == 0 and (b / "slopymem").is_symlink()
+    assert code == 0 and (cl.link(b)).is_symlink()
     code, out = run(["link-command", "--installer"], stdin="")
     assert "already linked" in out
 
@@ -686,19 +683,18 @@ def test_register_existing_only_registers_nothing_new_and_says_what_waits(tmp_ho
 def test_link_command_existing_only_with_no_link_makes_none_and_asks_nothing(tmp_home, tmp_path, monkeypatch):
     b = _bin(tmp_path, monkeypatch)
     code, out = run(["link-command", "--installer", "--existing-only"], stdin="y\n")
-    assert code == 0 and not (b / "slopymem").exists() and "?" not in out
+    assert code == 0 and not (cl.link(b)).exists() and "?" not in out
     assert "offer waiting: " in out
-    b.mkdir(); (b / "slopymem").write_text("theirs")                            # foreign: left, no question
+    b.mkdir(); (cl.link(b)).write_text("theirs")                            # foreign: left, no question
     code, out = run(["link-command", "--installer", "--existing-only", "--yes"])
-    assert code == 0 and (b / "slopymem").read_text() == "theirs"
+    assert code == 0 and (cl.link(b)).read_text() == "theirs"
 
 
-@task_gap(COMMAND_LINK)
 def test_link_command_existing_only_repoints_a_stale_link_of_ours(tmp_home, tmp_path, monkeypatch):
     b = _bin(tmp_path, monkeypatch); b.mkdir()
-    (b / "slopymem").symlink_to(platform_ops.venv_program(tmp_path / "old" / "venv", "slopymem"))
+    (cl.link(b)).symlink_to(platform_ops.venv_program(tmp_path / "old" / "venv", "slopymem"))
     code, out = run(["link-command", "--installer", "--existing-only", "--yes"])
-    assert code == 0 and os.readlink(b / "slopymem") == str(platform_ops.venv_program(tmp_home / "venv", "slopymem"))
+    assert code == 0 and cl.points_to(cl.link(b)) == platform_ops.venv_program(tmp_home / "venv", "slopymem")
 
 
 def test_record_install_records_the_automatic_update_answer(tmp_home, tmp_path):
@@ -722,8 +718,8 @@ def test_link_command_refuses_a_target_that_does_not_exist(tmp_home, tmp_path, m
     monkeypatch.setenv("SLOPYMEM_PYTHON", str(py))                # no `slopymem` beside this interpreter
     for argv in (["link-command", "--yes"], ["link-command", "--installer", "--yes"]):
         code, out = run(argv)
-        assert code == 0 and f"slopymem not linked: {py.parent / 'slopymem'} does not exist" in out
-        assert len(out.strip().splitlines()) == 1 and not (b / "slopymem").is_symlink()
+        assert code == 0 and f"slopymem not linked: {py.parent / platform_ops.exe('slopymem')} does not exist" in out
+        assert len(out.strip().splitlines()) == 1 and not (cl.link(b)).is_symlink()
 
 
 def test_uninstall_removes_the_marks_that_only_an_update_may_carry_and_keeps_the_stores(tmp_home, tmp_path, monkeypatch, fake_pg):
@@ -738,12 +734,11 @@ def test_uninstall_removes_the_marks_that_only_an_update_may_carry_and_keeps_the
     assert Store.exists("one") and Store.exists("two")
 
 
-@task_gap(COMMAND_LINK)
 def test_link_command_words_the_stale_question_as_a_replacement(tmp_home, tmp_path, monkeypatch):
     b = _bin(tmp_path, monkeypatch); b.mkdir()
     old = platform_ops.venv_program(tmp_path / "old" / "venv", "slopymem")
-    (b / "slopymem").symlink_to(old)
+    (cl.link(b)).symlink_to(old)
     target = platform_ops.venv_program(tmp_home / "venv", "slopymem")
     code, out = run(["link-command"], stdin="n\n")
     assert f"replace the slopymem link in {b} (it points to {old}) with one to {target}?" in out
-    assert os.readlink(b / "slopymem") == str(old)
+    assert cl.points_to(cl.link(b)) == old

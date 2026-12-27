@@ -1,6 +1,7 @@
 import json, os, shutil
 from pathlib import Path
 from . import Harness, SERVER_NAME, entry_named
+from .. import platform_ops
 
 
 def config_dir() -> Path:
@@ -31,9 +32,9 @@ HARNESS = Harness(
     id="claude-code", name="Claude Code",
     detect=lambda: shutil.which("claude") is not None,
     registered=_registered,
-    register_cmd=lambda launcher: ["claude", "mcp", "add", "--scope", "user", "--transport", "stdio", SERVER_NAME, "--", launcher],
+    register_cmd=lambda launcher: [platform_ops.on_path("claude"), "mcp", "add", "--scope", "user", "--transport", "stdio", SERVER_NAME, "--", launcher],
     registered_as=_registered_as,
-    unregister_cmd=lambda name: ["claude", "mcp", "remove", "--scope", "user", name],
+    unregister_cmd=lambda name: [platform_ops.on_path("claude"), "mcp", "remove", "--scope", "user", name],
     config_hint="~/.claude.json ($CLAUDE_CONFIG_DIR/.claude.json when set; a legacy .config.json in the config directory wins when it exists) → top-level mcpServers.slopymemory = {\"type\":\"stdio\",\"command\":\"<launcher>\"}",
     instructions_file=lambda: config_dir() / "CLAUDE.md",
     session_hook=lambda: config_dir() / "settings.json",

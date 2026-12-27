@@ -2,6 +2,7 @@
 other key and hook left as it was, and an unparseable file never overwritten."""
 import json
 import pytest
+from slopymemory import platform_ops
 from slopymemory.harnesses import claude_hook
 from portable import mode_is
 
@@ -108,3 +109,47 @@ def test_a_symlinked_settings_file_left_empty_is_kept_as_an_empty_object(tmp_pat
     claude_hook.ensure(link, CMD)
     assert claude_hook.remove(link) is True
     assert link.is_symlink() and json.loads(real.read_text()) == {}
+
+
+# --- Windows: the hook is spawned without a shell (exec form), found again in every spelling ---------------------------
+
+WIN_EXE = r"C:\Users\Åsa Öberg\.slopymemory\venv\Scripts\slopymem.exe"
+
+
+@pytest.fixture
+def windows(monkeypatch):
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", True)
+
+
+def test_hook_command_on_windows_quotes_a_path_with_spaces(tmp_path, windows):
+    """The command is the quoted path and the verb; what settings.json gets is Claude Code's exec form, which no shell
+    reads: PowerShell (the shell when Git Bash is missing) only prints a command that starts with a quoted path."""
+    cmd = claude_hook.command(WIN_EXE)
+    assert cmd == f'"{WIN_EXE}" session-notice'
+    f = tmp_path / "settings.json"
+    assert claude_hook.ensure(f, cmd) is True
+    assert json.loads(f.read_text(encoding="utf-8")) == {"hooks": {"SessionStart": [
+        {"matcher": "startup", "hooks": [{"type": "command", "command": WIN_EXE, "args": ["session-notice"]}]}]}}
+    assert claude_hook.state(f, cmd) == "present" and claude_hook.ensure(f, cmd) is False
+    assert claude_hook.state(f, "") == "stale"                   # how uninstall asks whether one of ours is there
+    assert claude_hook.remove(f) is True and not f.exists()
+
+
+@pytest.mark.parametrize("old", [f"{WIN_EXE} session-notice", f'"{WIN_EXE}" session-notice'])
+def test_an_old_unquoted_hook_of_ours_is_recognised_and_updated(tmp_path, windows, old):
+    f = tmp_path / "settings.json"
+    f.write_text(json.dumps({"hooks": {"SessionStart": [{"matcher": "startup", "hooks": [{"type": "command", "command": old}]}]}}),
+                 encoding="utf-8")
+    cmd = claude_hook.command(WIN_EXE)
+    assert claude_hook.state(f, cmd) == "stale" and claude_hook.ensure(f, cmd) is True
+    assert len(json.loads(f.read_text(encoding="utf-8"))["hooks"]["SessionStart"]) == 1
+    assert claude_hook.state(f, cmd) == "present"
+
+
+def test_settings_with_crlf_keep_crlf(tmp_path):
+    f = tmp_path / "settings.json"; f.write_bytes(b'{\r\n  "model": "x"\r\n}\r\n')
+    assert claude_hook.ensure(f, CMD) is True
+    data = f.read_bytes()
+    assert data.count(b"\r\n") == data.count(b"\n") > 3
+    assert claude_hook.remove(f) is True
+    assert f.read_bytes() == b'{\r\n  "model": "x"\r\n}\r\n'

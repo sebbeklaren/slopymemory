@@ -262,7 +262,7 @@ function Invoke-SlopymemInstall($o) {
             $r = Invoke-Native $sm @('register', '--detected', '--no-summary', $yesArg)
             if ($r.Code) { Stop-Step "slopymem register failed (exit $($r.Code))" "$sm doctor" }
         }
-        $r = Invoke-Native $sm @('link-command', '--installer', $yesArg)      # never a failure: the full path always works
+        $r = Invoke-Native $sm @('link-command', '--installer', $yesArg) -Env @{ PATH = $keep.PATH }   # your PATH, not this script's; never a failure
         if ($r.Code) { Write-Host "slopymem was not linked (see above); the command is $sm" }
 
         $script:Step = '7/7 doctor'; Write-Host "`n== $script:Step"

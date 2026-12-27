@@ -1,7 +1,7 @@
 from pathlib import Path
 import subprocess
 import pytest
-from slopymemory import harnesses
+from slopymemory import harnesses, paths, platform_ops
 from slopymemory.harnesses import claude_code, codex
 from portable import mode_is
 
@@ -14,7 +14,7 @@ def test_known_table_has_the_three_and_a_generic_hint():
 
 def test_claude_code_register_command_is_user_scope_stdio():
     cmd = claude_code.HARNESS.register_cmd("/x/slopymem-mcp")
-    assert cmd[:4] == ["claude", "mcp", "add", "--scope"] and "user" in cmd and cmd[-1] == "/x/slopymem-mcp"
+    assert cmd[1:4] == ["mcp", "add", "--scope"] and "user" in cmd and cmd[-1] == "/x/slopymem-mcp"
 
 
 def test_codex_register_command():
@@ -825,3 +825,90 @@ def test_existing_only_still_renames_an_older_registration(tmp_path, monkeypatch
     ran = _migration(tmp_path, monkeypatch, OURS_AS_MEMORY)
     assert harnesses.register("claude-code", yes=True, existing_only=True) == 0
     assert ran == [claude_code.HARNESS.register_cmd("/x/slopymem-mcp"), ["claude", "mcp", "remove", "--scope", "user", "memory"]]
+
+
+# --- the user's own line endings --------------------------------------------------------------------------------------
+
+def test_the_offer_line_keeps_a_crlf_file_crlf_and_the_rest_byte_for_byte(tmp_path):
+    f = tmp_path / "CLAUDE.md"; mine = "# Mine\r\n\r\nÅsa's line\r\n".encode()
+    f.write_bytes(mine)
+    assert harnesses.ensure_offer_line(f, harnesses.OFFER_LINE) == "appended"
+    assert f.read_bytes() == mine + f"\r\n# slopymemory\r\n{harnesses.OFFER_LINE}\r\n".encode()
+    assert harnesses.remove_offer_line(f) is True and f.read_bytes() == mine
+    f.write_bytes(mine + f"{OLDER_LINE}\r\nafter\r\n".encode())
+    assert harnesses.ensure_offer_line(f, harnesses.OFFER_LINE) == "replaced"
+    assert f.read_bytes() == mine + f"{harnesses.OFFER_LINE}\r\nafter\r\n".encode()
+
+
+def test_a_new_instructions_file_gets_lf(tmp_path):
+    f = tmp_path / "CLAUDE.md"
+    harnesses.ensure_offer_line(f, harnesses.OFFER_LINE)
+    assert b"\r" not in f.read_bytes()
+
+
+def test_write_atomic_keeps_the_files_own_line_ending(tmp_path):
+    f = tmp_path / "x.toml"; f.write_bytes(b"a\r\nb\r\n")
+    paths.write_atomic(f, "c\nd\n")
+    assert f.read_bytes() == b"c\r\nd\r\n"
+    paths.write_atomic(f, "e\r\nf\r\n")                       # already CRLF: not doubled
+    assert f.read_bytes() == b"e\r\nf\r\n"
+    g = tmp_path / "new.toml"; paths.write_atomic(g, "c\n")
+    assert g.read_bytes() == b"c\n"
+
+
+@pytest.mark.parametrize("original", [b'{\r\n  "model": "x",\r\n  "a": "\xc3\x85"\r\n}\r\n', b'{"model": "x"}'])
+def test_harness_memory_on_gives_a_crlf_settings_file_back_byte_for_byte(tmp_home, tmp_path, monkeypatch, original):
+    from slopymemory import harness_memory as hm
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cc"))
+    f = tmp_path / "cc" / "settings.json"; f.parent.mkdir(); f.write_bytes(original)
+    hm.turn_off("claude-code")
+    off = f.read_bytes()
+    if b"\r\n" in original:
+        assert off.count(b"\r\n") == off.count(b"\n")
+    hm.turn_on("claude-code", choose=lambda p, c: "keep")
+    assert f.read_bytes() == original
+
+
+# --- Windows spellings of the programs --------------------------------------------------------------------------------
+
+def test_the_harness_programs_are_run_by_their_resolved_path(monkeypatch):
+    monkeypatch.setattr(platform_ops, "on_path", lambda name: f"/found/{name}.cmd")
+    assert claude_code.HARNESS.register_cmd("/x/l")[0] == "/found/claude.cmd"
+    assert claude_code.HARNESS.unregister_cmd("n")[0] == "/found/claude.cmd"
+    assert codex.HARNESS.register_cmd("/x/l")[0] == "/found/codex.cmd"
+    assert codex.HARNESS.unregister_cmd("n")[0] == "/found/codex.cmd"
+
+
+def test_the_venvs_programs_have_their_windows_names(tmp_home, monkeypatch):
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", True)
+    assert harnesses.command_path().name == "slopymem.exe"
+    assert harnesses.launcher_path().endswith("slopymem-mcp.exe")
+    assert harnesses.hook_command() == f'"{harnesses.command_path()}" session-notice'
+
+
+def test_codex_output_is_read_as_utf8(monkeypatch):
+    from slopymemory import harness_memory as hm
+    seen = {}
+    monkeypatch.setattr(hm, "_codex_available", lambda: True)
+    monkeypatch.setattr(hm.subprocess, "run", lambda cmd, **kw: seen.update(kw) or type("R", (), {"stdout": "memories x true"})())
+    assert hm.codex_memories_enabled() is True
+    assert seen["encoding"] == "utf-8" and seen["errors"] == "replace"
+
+
+@pytest.mark.parametrize("launcher,refused", [("C:\\a&b\\l.exe", True), ("C:\\100%\\l.exe", True),
+                                              ("C:\\a b & c\\l.exe", False), ("C:\\Åsa\\l.exe", False)])
+def test_a_batch_program_is_not_given_what_cmd_would_read_as_its_own(monkeypatch, capsys, launcher, refused):
+    """npm's claude is claude.cmd: cmd.exe reads its arguments again, so `&` outside quotes, or `%` anywhere, would
+    not reach claude as written. Said, with the way by hand, and nothing is run."""
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", True)
+    monkeypatch.setattr(platform_ops, "on_path", lambda name: f"C:\\npm\\{name}.cmd")
+    monkeypatch.setattr(harnesses, "launcher_path", lambda: launcher)
+    ran = []
+    monkeypatch.setattr(harnesses.subprocess, "run", lambda cmd, **kw: ran.append(cmd))
+    h = harnesses.Harness(id="h", name="H", detect=lambda: True, registered=lambda lp: False,
+                          register_cmd=claude_code.HARNESS.register_cmd, config_hint="the hint", instructions_file=None)
+    monkeypatch.setattr(harnesses, "KNOWN", [h])
+    rc = harnesses.register("h", yes=True, print_summary=False)
+    assert (rc, bool(ran)) == ((1, False) if refused else (0, True))
+    if refused:
+        assert "the hint" in capsys.readouterr().err

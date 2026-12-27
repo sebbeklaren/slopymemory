@@ -249,7 +249,7 @@ def plan(venv: Path, home: Path, *, harness: bool = True, postgres: str | None =
                           "instructions_file": str(h.instructions_file()) if h.instructions_file else None,
                           "session_hook_file": str(h.session_hook()) if h.session_hook else None,
                           "changes": _harness_changes(h, launcher)} for h in found],
-           "command_link": {"path": str(cl.bin_dir() / cl.NAME), "target": str(link_target), "state": link_state,
+           "command_link": {"path": str(cl.link(cl.bin_dir())), "target": str(link_target), "state": link_state,
                             "on_path": cl.on_path(cl.bin_dir(), os.environ.get("PATH", ""))},
            "downloads": downloads, "free_bytes_needed": st.MIN_FREE_BYTES, "free_bytes": free,
            "blockers": blockers}

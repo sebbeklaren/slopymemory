@@ -617,7 +617,7 @@ def cmd_link_command(a) -> int:
     """Put `slopymem` on PATH as a link in the user's bin folder (asks first). Never a failure: a no, a foreign
     `slopymem` or a blocked folder is said and the install goes on — the full path always works."""
     from . import command_link as cl
-    b, target = cl.bin_dir(), paths.venv_python().parent / "slopymem"
+    b, target = cl.bin_dir(), harnesses.command_path()
     declined = paths.home() / "command-link-declined"     # a no given to the installer, remembered across updates
     state = cl.state(b, target)
     if a.existing_only and state != "stale":         # the automatic update: only a link of ours is kept pointing right
@@ -638,8 +638,8 @@ def cmd_link_command(a) -> int:
     elif a.installer and declined.exists():
         print(f"slopymem not linked: you said no earlier (slopymem link-command asks again); the command is {target}")
         return 0
-    elif not confirm(f"replace the slopymem link in {b} (it points to {os.readlink(b / cl.NAME)}) with one to {target}?"
-                     if state == "stale" else f"put slopymem on your PATH: link {b / cl.NAME} -> {target}?", a.yes):
+    elif not confirm(f"replace the slopymem link in {b} (it points to {cl.points_to(cl.link(b))}) with one to {target}?"
+                     if state == "stale" else f"put slopymem on your PATH: link {cl.link(b)} -> {target}?", a.yes):
         if a.installer and paths.home().is_dir():
             declined.write_text("no\n", encoding="utf-8", newline="\n")          # every `slopymem update` re-runs the installer: ask once
         print(f"not linked; the command is {target}"); return 0
@@ -651,7 +651,7 @@ def cmd_link_command(a) -> int:
             print(f"slopymem not linked: {e}; the command is {target}"); return 0
         print(f"slopymem linked in {b}")
     if not cl.on_path(b, os.environ.get("PATH", "")):
-        print(f'{b} is not on your PATH; add it in your shell\'s rc file: export PATH="{b}:$PATH"')
+        print(platform_ops.path_hint(b))
     return 0
 
 
@@ -803,7 +803,7 @@ def cmd_uninstall(a) -> int:
     for _, f in hook_files:
         print(f"  the session-start hook in {f}")
     if has_link:
-        print(f"  the command link {link_bin / cl.NAME}")
+        print(f"  the command link {cl.link(link_bin)}")
     print(f"  {logs} and {reg}")
     if a.data:
         print(f"  --data: the databases of {len(stores)} store(s) ({names}), then {stores_dir} and {pgdir}")
@@ -874,9 +874,9 @@ def cmd_uninstall(a) -> int:
     if has_link:
         try:
             if cl.remove(link_bin, link_target):
-                print(f"removed the command link {link_bin / cl.NAME}")
+                print(f"removed the command link {cl.link(link_bin)}")
         except OSError as e:
-            rc = fail(f"the command link {link_bin / cl.NAME} could not be removed: {e}")
+            rc = fail(f"the command link {cl.link(link_bin)} could not be removed: {e}")
     rc |= _rmtree(logs)
     for mark in ("noticed", "command-link-declined", "update-result.json"):   # carried across an update, never across a reinstall
         rc |= _rmtree(home / mark)
