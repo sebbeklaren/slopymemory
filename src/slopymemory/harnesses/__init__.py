@@ -143,6 +143,8 @@ class Harness:
     # The settings file that takes a session-start hook (Claude Code's settings.json), or None: the hook tells the
     # USER when a session starts in a folder without a store — not only the agent (see session_notice).
     session_hook: Callable[[], Path] | None = None
+    # (warn, text) about the installed harness's version, or None: said at the hook step and by the doctor
+    version_note: Callable[[], tuple[bool, str] | None] | None = None
 
 
 def launcher_path() -> str:
@@ -178,6 +180,8 @@ def _hook_step(h: "Harness", yes: bool, confirm, existing_only: bool = False) ->
     from . import claude_hook
     if h.session_hook is None:
         return 0, False
+    if h.version_note is not None and (note := h.version_note()):
+        print(f"{h.name}: {'WARNING: ' if note[0] else 'note: '}{note[1]}")
     f, cmd = h.session_hook(), hook_command()
     try:
         state = claude_hook.state(f, cmd)
@@ -227,12 +231,15 @@ def status() -> "Finding":
     from ..checks import Finding     # lazy: checks imports this module's status() at its top; this breaks the cycle
     from .. import harness_memory as hm
     from ..cli import _hm_reason     # strips a HarnessMemoryError's own trailing anchor so it is never doubled
-    rows, bad = list(config_warnings()), False
+    rows, bad, warn = list(config_warnings()), False, False
     lp = launcher_path()
     for h in detected():
         ok = h.registered(lp)
         bad |= not ok
         rows.append(f"{h.name}: {'registered' if ok else 'NOT registered'}")
+        if h.version_note is not None and (note := h.version_note()):
+            warn |= note[0]
+            rows.append(note[1])
     try:
         hm_status = hm.status()
     except (hm.HarnessMemoryError, OSError) as e:
@@ -244,7 +251,7 @@ def status() -> "Finding":
             elif v == "on (changed since slopymemory switched it off)":
                 rows.append(f"{k} file memory: switched back on since slopymemory turned it off "
                             "(slopymem harness-memory on clears the record)")
-    return Finding(not bad, "; ".join(rows) or "no known harness detected")
+    return Finding(not bad, "; ".join(rows) or "no known harness detected", warn=warn)
 
 
 def _register_one(h: Harness, lp: str, yes: bool, confirm, existing_only: bool = False) -> tuple[int, bool]:

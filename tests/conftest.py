@@ -39,6 +39,14 @@ def _no_real_codex(monkeypatch):
     monkeypatch.setattr("slopymemory.harness_memory._codex_available", lambda: False)
 
 
+@pytest.fixture(autouse=True)
+def _no_real_claude_version(monkeypatch):
+    """No test may ask a real `claude` for its version (on Windows register and the doctor do); the tests of that
+    check put `version_note` back with a fake `claude` on PATH."""
+    from slopymemory.harnesses import claude_code
+    monkeypatch.setattr(claude_code.HARNESS, "version_note", None, raising=False)
+
+
 @pytest.fixture
 def tmp_home(tmp_path, monkeypatch):
     monkeypatch.setenv("SLOPYMEM_HOME", str(tmp_path / "home"))

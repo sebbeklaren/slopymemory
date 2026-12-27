@@ -27,6 +27,7 @@ WARN_FREE_GB = 2.0
 class Finding:
     ok: bool
     detail: str
+    warn: bool = False      # passes, but the user should act: printed as WARN
 
 
 @dataclass
@@ -547,7 +548,7 @@ def run_all() -> int:
         except Exception as e:      # a check that crashes is a failed check with the exception as its detail
             f = Finding(False, f"check crashed: {e!r}")
         anchored = f.ok or "SETUP.md#" in f.detail       # a detail that already names its anchor is not given a second
-        print(f"{'ok  ' if f.ok else 'FAIL'} {c.id:<12} {f.detail}" + ("" if anchored else f"  — see SETUP.md#{c.id}"))
+        print(f"{'FAIL' if not f.ok else 'WARN' if f.warn else 'ok  '} {c.id:<12} {f.detail}" + ("" if anchored else f"  — see SETUP.md#{c.id}"))
         bad += not f.ok
     print("doctor: all checks passed" if not bad else f"doctor: {bad} check(s) failed")
     return 0 if not bad else 1

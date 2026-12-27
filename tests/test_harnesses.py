@@ -1,9 +1,10 @@
+import os
 from pathlib import Path
 import subprocess
 import pytest
 from slopymemory import harnesses, paths, platform_ops
 from slopymemory.harnesses import claude_code, codex
-from portable import mode_is
+from portable import mode_is, fake_program
 
 
 def test_known_table_has_the_three_and_a_generic_hint():
@@ -912,3 +913,52 @@ def test_a_batch_program_is_not_given_what_cmd_would_read_as_its_own(monkeypatch
     assert (rc, bool(ran)) == ((1, False) if refused else (0, True))
     if refused:
         assert "the hint" in capsys.readouterr().err
+
+
+# --- Claude Code too old for the hook (Windows) -----------------------------------------------------------------------
+
+@pytest.fixture
+def fake_claude(tmp_path, monkeypatch):
+    """A `claude` on PATH that answers --version with `says`, on a machine taken to be Windows."""
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", True)
+    monkeypatch.setattr(claude_code.HARNESS, "version_note", claude_code.version_note)
+    monkeypatch.setattr(claude_code.HARNESS, "detect", lambda: True)
+    monkeypatch.setattr(claude_code.HARNESS, "registered", lambda lp: True)
+    monkeypatch.setattr(claude_code.HARNESS, "registered_as", lambda lp: "slopymemory")
+    monkeypatch.setattr(harnesses, "KNOWN", [claude_code.HARNESS])
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cc"))
+    folder = tmp_path / "fakebin"; folder.mkdir()
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+
+    def make(says):
+        fake_program(folder, "claude", f"echo '{says}'" if says else "exit 0", f"echo {says}" if says else "exit /b 0")
+    return make
+
+
+@pytest.mark.parametrize("says,kind", [("2.1.100 (Claude Code)", "warn"), ("2.1.139 (Claude Code)", "ok"),
+                                       ("2.2.0 (Claude Code)", "ok"), ("", "note")])
+def test_an_old_claude_code_is_said_by_register_and_the_doctor(tmp_home, fake_claude, capsys, says, kind):
+    fake_claude(says)
+    assert harnesses.register("claude-code", yes=True, print_summary=False) == 0
+    out = capsys.readouterr().out
+    finding = harnesses.status()
+    assert finding.ok
+    for text in (out, finding.detail):
+        assert ("older than 2.1.139" in text and "claude update" in text) == (kind == "warn"), text
+        assert ("version unknown" in text) == (kind == "note"), text
+    assert finding.warn == (kind == "warn")
+
+
+def test_the_version_is_not_asked_for_on_linux(monkeypatch):
+    monkeypatch.setattr(claude_code.subprocess, "run", lambda *a, **k: pytest.fail("ran claude"))
+    assert claude_code.version_note() is None
+
+
+def test_doctor_prints_a_warning_as_warn_and_still_passes(monkeypatch, capsys):
+    from slopymemory import checks
+    check = checks.Check("x", "s", "v", "c", "f", lambda: checks.Finding(True, "update it", warn=True))
+    monkeypatch.setattr(checks, "CHECKS", [check])
+    assert checks.run_all() == 0
+    out = capsys.readouterr().out
+    assert out.startswith("WARN x") and "doctor: all checks passed" in out

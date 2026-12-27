@@ -63,7 +63,9 @@ class ConfigError(RuntimeError):
 
 
 def line_ending(f: Path) -> str:
-    """The line ending the file uses, by its first line: "\\r\\n", else "\\n" (also for a file not there yet)."""
+    """The line ending the file uses, by its first line: "\\r\\n", else "\\n" (also for a file not there yet).
+    Decided from the first line alone: a file with mixed endings gets the first line's on every line when it is
+    rewritten whole."""
     try:
         with open(f, "rb") as fh:
             return "\r\n" if fh.readline().endswith(b"\r\n") else "\n"
