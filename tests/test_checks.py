@@ -487,6 +487,13 @@ def test_doctor_report_prints_the_block_and_exits_zero(tmp_home, capsys):
     assert "Open an issue" in capsys.readouterr().out
 
 
+@pytest.fixture
+def updates_work_here(monkeypatch):
+    """The check's own lines, which the Windows runner would otherwise never reach."""
+    monkeypatch.setattr(platform_ops, "updates_unavailable", lambda: None)
+
+
+@pytest.mark.usefixtures("updates_work_here")
 def test_update_check_names_a_newer_version_and_the_command(tmp_home, monkeypatch):
     import json, time
     from slopymemory import updates
@@ -498,6 +505,7 @@ def test_update_check_names_a_newer_version_and_the_command(tmp_home, monkeypatc
     assert f.ok and "0.5.0 is available" in f.detail and "slopymem update" in f.detail
 
 
+@pytest.mark.usefixtures("updates_work_here")
 def test_update_check_says_when_it_is_off_or_failing(tmp_home, monkeypatch):
     import json, time
     from slopymemory import updates
@@ -509,6 +517,7 @@ def test_update_check_says_when_it_is_off_or_failing(tmp_home, monkeypatch):
     assert "git not found" in checks.by_id("update").run().detail
 
 
+@pytest.mark.usefixtures("updates_work_here")
 def test_update_check_names_an_unreadable_record_and_a_missing_remote(tmp_home):
     from slopymemory import updates
     tmp_home.mkdir(parents=True, exist_ok=True)
@@ -551,6 +560,7 @@ def test_report_says_not_running_or_unreachable(tmp_home, monkeypatch):
     assert "Postgres not running or unreachable" in checks.report()
 
 
+@pytest.mark.usefixtures("updates_work_here")
 def test_update_check_names_the_automatic_setting_and_the_last_run(tmp_home, monkeypatch):
     import json, time
     from slopymemory import updates
@@ -567,6 +577,7 @@ def test_update_check_names_the_automatic_setting_and_the_last_run(tmp_home, mon
     assert f.ok and f.detail == "slopymemory 0.6.8 is the newest known; automatic updates on; last: failed 0.6.7→0.6.8"
 
 
+@pytest.mark.usefixtures("updates_work_here")
 def test_update_check_prints_last_only_when_outcome_from_and_to_are_strings(tmp_home, monkeypatch):
     import json, time
     from slopymemory import updates
@@ -582,7 +593,7 @@ def test_update_check_prints_last_only_when_outcome_from_and_to_are_strings(tmp_
 
 
 def test_update_check_on_windows_says_updates_come_later(tmp_home, monkeypatch):
-    from slopymemory import platform_ops, updates
+    from slopymemory import updates
     tmp_home.mkdir(parents=True, exist_ok=True)
     updates.write_install(Path("/nonexistent"), [], False, "")
     monkeypatch.setattr(platform_ops, "IS_WINDOWS", True)

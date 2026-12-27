@@ -4,7 +4,15 @@ from pathlib import Path
 
 import pytest
 
-from slopymemory import cli, updates
+from slopymemory import cli, platform_ops, updates
+
+_updates_unavailable = platform_ops.updates_unavailable
+
+
+@pytest.fixture(autouse=True)
+def updates_work_here(monkeypatch):
+    """These tests are about the updater itself, which the Windows runner would otherwise never reach."""
+    monkeypatch.setattr(platform_ops, "updates_unavailable", lambda: None)
 
 
 def _git(*a, cwd=None):
@@ -430,7 +438,7 @@ def test_auto_run_retries_a_failed_or_blocked_release_only_once_it_is_due(auto, 
 
 @pytest.mark.parametrize("argv", [["update"], ["update", "--check", "on"], ["update", "--auto-update", "on"]])
 def test_update_on_windows_says_it_comes_later_and_runs_no_git(installed, monkeypatch, capsys, argv):
-    from slopymemory import platform_ops
+    monkeypatch.setattr(platform_ops, "updates_unavailable", _updates_unavailable)     # the real answer again
     monkeypatch.setattr(platform_ops, "IS_WINDOWS", True)
     monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: pytest.fail("ran a program"))
     before = updates.install_file().read_bytes()
