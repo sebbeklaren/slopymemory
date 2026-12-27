@@ -84,6 +84,8 @@ def test_plan_downloads_and_writes_nothing(shell, flags, profile):
     assert b["home"] == str(Path(env["USERPROFILE"]) / ".slopymemory")
     assert b["source"]["lands"] == str(Path(b["home"]) / "src")
     assert b["source"]["from"].endswith(".zip")
+    # the profile's home has an Å: the Postgres programs run from their short path, decided at install
+    assert b["notes"] == ["home path is not ASCII: Postgres is run from its short path, checked at install"]
     assert written() == []
 
 
@@ -119,4 +121,30 @@ def test_the_script_block_forms_need_no_file_and_leave_the_shell_running(shell, 
     assert "the shell is still here" in r.stdout
     assert "[scriptblock]::Create((irm https://raw.githubusercontent.com/" in r.stdout
     assert "/slopymemory/v" in r.stdout and "/install.ps1))) -Yes" in r.stdout
+    assert written() == []
+
+
+@needs_shell
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("form", ["file", "scriptblock"])
+@pytest.mark.parametrize("spelling", ["space", "equals"])
+def test_install_sh_spellings_of_postgres_and_source_reach_the_script(shell, form, spelling, profile, tmp_path):
+    """`--postgres embedded` / `--postgres=embedded` and `--source <zip>` / `--source=<zip>`, as install.sh takes
+    them, as a file and as a script block: the choice is kept (the re-run line repeats it), never replaced by the
+    default or bound positionally to another parameter."""
+    env, written = profile
+    zip_ = str(tmp_path / "a release Å.zip")
+    flags = (["--postgres", "embedded", "--source", zip_] if spelling == "space"
+             else ["--postgres=embedded", f"--source={zip_}"])
+    if form == "file":
+        r = _run(shell, env, *flags, "--no-harness")
+    else:
+        quoted = " ".join("'" + f.replace("'", "''") + "'" for f in [*flags, "--no-harness"])
+        cmd = f"& ([scriptblock]::Create((Get-Content -Raw -LiteralPath '{SCRIPT}'))) {quoted}; exit $LASTEXITCODE"
+        r = subprocess.run([shell, "-NoProfile", "-Command", cmd], stdin=subprocess.DEVNULL, capture_output=True,
+                           encoding="utf-8", errors="replace", env=env, cwd=ROOT, timeout=120)
+    assert r.returncode == 2, r.stdout + r.stderr
+    last = r.stdout.rstrip().splitlines()[-1]
+    assert "-Postgres embedded" in last and f'-Source "{zip_}"' in last and "-NoHarness" in last, last
+    assert f"the code: {zip_}" in r.stdout
     assert written() == []

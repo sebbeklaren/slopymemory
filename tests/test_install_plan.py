@@ -319,7 +319,8 @@ def test_plan_on_windows_has_no_linux_blocker_and_windows_paths(tmp_path, quiet,
                   Path.home() / ".local" / "bin", home / "src"):
         assert str(where) in p["writes"], where
     assert str(Path.home() / ".config" / "uv") not in p["writes"]
-    assert "user PATH" in next(d for d in p["downloads"] if d["what"] == "uv")["note"]
+    # install.ps1 runs uv's installer with UV_NO_MODIFY_PATH=1, as install.sh does: no lasting PATH change
+    assert next(d for d in p["downloads"] if d["what"] == "uv")["note"] == "the official installer from astral.sh; your PATH is left as it is"
     assert p["long_paths"] is True and p["schema"] == 1
 
 

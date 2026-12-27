@@ -189,7 +189,7 @@ def plan(venv: Path, home: Path, *, harness: bool = True, postgres: str | None =
         if not windows and shutil.which("curl") is None:        # Windows' installer is fetched by PowerShell
             blockers.append("uv is not installed and curl is not there to fetch its installer")
         downloads.append({"what": "uv", "bytes": None,
-                          "note": "the official installer from astral.sh" + ("; it adds its folder to your user PATH" if windows else "")})
+                          "note": "the official installer from astral.sh" + ("; your PATH is left as it is" if windows else "")})
         writes += [str(_bin_dir()), str(_uv_config_dir())]
     if not _has_python313():
         downloads.append({"what": "python", "bytes": None, "note": "Python 3.13 through uv (about 30 MB)"})   # install.ps1: no registry entry
