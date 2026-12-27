@@ -357,6 +357,23 @@ def pg_tool_conninfo(conninfo: str) -> tuple[str, Path | None]:
     return make_conninfo(conninfo, passfile=passfile.name), passfile.parent
 
 
+def _oem_codepage() -> int:
+    import ctypes
+    return ctypes.windll.kernel32.GetOEMCP()
+
+
+def console_text(data: bytes | None) -> str:
+    """A console tool's output as text. Windows: its OEM code page (850 on a Western machine; `locale` gives the
+    ANSI one, which reads Å wrong). Linux: UTF-8. Never an error: what cannot be read is replaced."""
+    data = data or b""
+    if IS_WINDOWS:
+        try:
+            return data.decode(f"cp{_oem_codepage()}", errors="replace")
+        except LookupError:
+            pass
+    return data.decode("utf-8", errors="replace")
+
+
 def _system32(program: str) -> str:
     """A Windows tool by its full path, never one found first on PATH."""
     return os.environ.get("SystemRoot", r"C:\Windows").rstrip("\\") + "\\System32\\" + program
@@ -375,15 +392,15 @@ def restrict_to_owner(folder: Path) -> None:
         return
     who = subprocess.run([_system32("whoami.exe"), "/user", "/fo", "csv", "/nh"], capture_output=True,
                          stdin=subprocess.DEVNULL, timeout=30)
-    text = who.stdout.decode("utf-8", errors="replace").strip()
+    text = console_text(who.stdout).strip()
     sid = text.rsplit(",", 1)[-1].strip().strip('"') if who.returncode == 0 else ""
     if not sid.startswith("S-1-"):
         raise OSError(f"cannot restrict {folder} to its owner: whoami /user answered "
-                      f"{(text or who.stderr.decode('utf-8', errors='replace')).strip()!r}")
+                      f"{(text or console_text(who.stderr)).strip()!r}")
     done = subprocess.run([_system32("icacls.exe"), str(folder), "/inheritance:r", "/grant:r", f"*{sid}:(OI)(CI)F"],
                           capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
     if done.returncode != 0:
-        said = (done.stderr + b" " + done.stdout).decode("utf-8", errors="replace").strip()
+        said = f"{console_text(done.stderr)} {console_text(done.stdout)}".strip()
         raise OSError(f"cannot restrict {folder} to its owner: icacls exited {done.returncode}: {said}")
 
 

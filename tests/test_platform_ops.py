@@ -532,6 +532,7 @@ def test_restrict_to_owner_is_nothing_on_linux(tmp_path, monkeypatch):
 
 def test_restrict_to_owner_on_windows_grants_the_user_s_sid_alone_and_inherited(tmp_path, monkeypatch):
     monkeypatch.setattr(platform_ops, "IS_WINDOWS", True)
+    monkeypatch.setattr(platform_ops, "_oem_codepage", lambda: 65001)          # a console set to UTF-8
     monkeypatch.setenv("SystemRoot", r"C:\Windows")
     ran = []
 
@@ -553,6 +554,7 @@ def test_restrict_to_owner_on_windows_grants_the_user_s_sid_alone_and_inherited(
 
 def test_restrict_to_owner_fails_loudly_with_the_path_and_icacls_output(tmp_path, monkeypatch):
     monkeypatch.setattr(platform_ops, "IS_WINDOWS", True)
+    monkeypatch.setattr(platform_ops, "_oem_codepage", lambda: 65001)          # a console set to UTF-8
 
     def run(args, **kw):
         if args[0].endswith("whoami.exe"):
@@ -574,3 +576,23 @@ def test_restrict_to_owner_leaves_no_one_else_on_the_folder_for_real(tmp_path):
         out = subprocess.run([platform_ops._system32("icacls.exe"), str(target)], capture_output=True).stdout
         aces = out.decode("utf-8", errors="replace").replace(str(target), "")
         assert not any(who in aces for who in ("Everyone", "Authenticated Users", "BUILTIN\\Users")), aces
+
+
+def test_restrict_to_owner_reads_whoami_and_icacls_in_the_console_s_oem_code_page(tmp_path, monkeypatch):
+    """Console tools on Windows write in the OEM code page (850 on a Western machine), not the ANSI one: a user name
+    or a folder with Å must come back as Å in the message, not as mojibake."""
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", True)
+    monkeypatch.setattr(platform_ops, "_oem_codepage", lambda: 850)
+
+    def run(args, **kw):
+        if args[0].endswith("whoami.exe"):
+            return subprocess.CompletedProcess(args, 0, '"desk\\Åsa","S-1-5-21-7"\r\n'.encode("cp850"), b"")
+        return subprocess.CompletedProcess(args, 5, f"{tmp_path / 'Åsa'}: Åtkomst nekad.".encode("cp850"), b"")
+
+    monkeypatch.setattr(platform_ops.subprocess, "run", run)
+    with pytest.raises(OSError) as e:
+        platform_ops.restrict_to_owner(tmp_path / "Åsa")
+    assert "Åtkomst nekad." in str(e.value)
+    assert platform_ops.console_text("Å".encode("cp850")) == "Å"
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", False)
+    assert platform_ops.console_text("Å".encode("utf-8")) == "Å"                # Linux: UTF-8, as before

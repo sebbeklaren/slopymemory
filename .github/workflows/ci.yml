@@ -116,15 +116,28 @@ jobs:
           .venv\Scripts\python scripts\e2e_stdio.py --project "$env:RUNNER_TEMP\proj"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if (-not (Select-String -Quiet -Pattern 'postgres = "embedded"' "$env:SLOPYMEM_HOME\stores\proj\store.toml")) { Write-Output "the store is not on the embedded Postgres"; exit 1 }
-      - name: the home, the password and the data are the user's alone
+      - name: the home, the password and the data are the user's alone (by SID), here and outside the profile
+        # Everyone S-1-1-0, Authenticated Users S-1-5-11, Users S-1-5-32-545: by SID, since names are localized.
+        # The profile already keeps others out, so a second home at a drive root (which lets Authenticated Users in
+        # on these runners) shows the restriction doing it: a plain sibling folder before, the initialised home after.
         run: |
-          foreach ($t in @("$env:SLOPYMEM_HOME", "$env:SLOPYMEM_HOME\pg-password", "$env:SLOPYMEM_HOME\pg", "$env:SLOPYMEM_HOME\pg\pg_hba.conf")) {
-            $acl = icacls $t | Out-String
-            if ($LASTEXITCODE) { Write-Output "icacls $t failed: $acl"; exit 1 }
-            Write-Output "icacls: $acl"
-            if ($acl -match "Everyone|Authenticated Users|BUILTIN\\Users") { Write-Output "FAIL: others can reach $t"; exit 1 }
+          function Sids($t) { (Get-Acl -LiteralPath $t).Access | ForEach-Object { "$($_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value) inherited=$($_.IsInherited)" } }
+          function Assert-OwnerOnly($h) {
+            foreach ($t in @($h, "$h\pg-password", "$h\pg", "$h\pg\pg_hba.conf")) {
+              $s = @(Sids $t); Write-Output "after  ${t}: $($s -join '; ')"
+              if ($s -match '^(S-1-1-0|S-1-5-11|S-1-5-32-545) ') { Write-Output "FAIL: others can reach $t"; exit 1 }
+            }
+            if (@(Sids $h) -match 'inherited=True') { Write-Output "FAIL: $h still inherits from its parent"; exit 1 }
           }
-          Write-Output "owner-only: no Everyone, Authenticated Users or BUILTIN\Users on the home, pg-password, pg or pg_hba.conf"
+          Assert-OwnerOnly $env:SLOPYMEM_HOME
+          $plain = "C:\slopy plain Ö"; New-Item -ItemType Directory -Force $plain | Out-Null
+          $before = @(Sids $plain); Write-Output "before ${plain}: $($before -join '; ')"
+          if (-not ($before -match '^S-1-5-11 ')) { Write-Output "FAIL: the plain folder lets no Authenticated Users in: the outside check proves nothing"; exit 1 }
+          $env:SLOPYMEM_HOME = "C:\slopy outside Ö"
+          .venv\Scripts\python -c "from slopymemory import paths; from slopymemory.embedded_pg import EmbeddedPostgres as E; e = E(paths.embedded_pg_dir()); e.ensure_running(); print('outside cluster answers:', e.is_running()); print('outside cluster stopped:', e.stop())"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Assert-OwnerOnly $env:SLOPYMEM_HOME
+          Write-Output "owner-only by SID: no S-1-1-0, S-1-5-11 or S-1-5-32-545, and nothing inherited, on both homes"
       - name: stop the store and its Postgres, start them, and a new session brings a save back
         # The first session's end may take the server and the cluster with it (the MCP SDK's Windows client; measured
         # later in the plan), so both are started here from this shell first: then `stop` and the clean pg_ctl stop
