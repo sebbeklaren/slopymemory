@@ -491,7 +491,12 @@ CHECKS: list[Check] = [
           "embedded: read ~/.slopymemory/pg/log, re-run the install if the wheel is missing; to stop it manually "
           "(no `slopymem stop` verb for it yet): "
           f"{_PG_CTL} -D ~/.slopymemory/pg -m fast stop; "
-          "system: install pgvector / the template; a missing database: `slopymem init` or adopt with `link`", _postgres),
+          "system: install pgvector / the template; a missing database: `slopymem init` or adopt with `link`. "
+          "On Windows: PostgreSQL's initdb fails when its own program path holds a letter outside ASCII (PostgreSQL bug "
+          "#16926), so slopymemory starts its programs by the folder's short (8.3) path; on a volume that keeps no 8.3 "
+          "names, set SLOPYMEM_HOME to a folder whose path is plain ASCII, such as C:\\slopymemory, and run install.ps1 "
+          "again. The embedded cluster there listens on 127.0.0.1 with the password in the home's pg-password; see "
+          "\"Windows\" above", _postgres),
     Check("model", "no server starts (online or offline), or every retrieval comes back subtly wrong",
           "the two snapshot DIRECTORIES the embedder loads from, and nothing else, are in the Hugging Face cache with their files: "
           "nomic-embed-text-v1.5 at the pinned revision the stores' coordinates were embedded with (AM_EMBED_REVISION) and its code repository "

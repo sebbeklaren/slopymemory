@@ -10,6 +10,8 @@ that project only. One launcher, one registry on your machine, a store per proje
 git clone https://github.com/sebbeklaren/slopymemory && cd slopymemory && ./install.sh
 ```
 
+On Windows, see [Windows](#windows) below.
+
 Linux, no root. Needs `git`, `curl` and `iproute2` (`ss`) from the system; asks before each step,
 and `SETUP.md` explains every step and every failure. Six steps: a Python 3.13 (via `uv`, installed
 into `~/.local/bin` if you don't have it already); the package into a venv at `~/.slopymemory/venv`;
@@ -21,13 +23,39 @@ shared with the rest of your system. The checkout can be deleted once it's done.
 
 Postgres: if your machine already has one with pgvector available, the installer offers to use it
 (a one-time superuser step sets up a template database); otherwise it sets up its own embedded
-PostgreSQL under `~/.slopymemory/pg`, about 15 MB, reachable only from your account. Either way each
+PostgreSQL under `~/.slopymemory/pg`, about 15 MB, reachable only from your account (on Windows: see below). Either way each
 store gets its own database. `SETUP.md#postgres` covers both paths in full, including the exact
 superuser commands.
 
 `./install.sh --help` lists the flags (skip harness registration, pick which Postgres, answer every
 question yes). `slopymem uninstall` removes the venv and the harness registrations and asks before
 touching anything; your stores are kept unless you ask it to drop them too.
+
+### Windows
+
+Windows 10/11 x64, Windows PowerShell 5.1 or PowerShell 7, no admin, no Git. Claude Code 2.1.139 or later; Codex and
+automatic updates are not supported on Windows yet. In PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/sebbeklaren/slopymemory/v0.7.0/install.ps1 | iex
+```
+
+It shows what it will fetch and asks before it starts. An agent has nobody to answer, so it passes `-Yes`, either
+without saving the script:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/sebbeklaren/slopymemory/v0.7.0/install.ps1))) -Yes
+```
+
+or from a downloaded `install.ps1`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1 -Yes
+```
+
+`-Plan -Json` in either of those two forms changes nothing and prints what would be fetched. Without `-Yes` and with no
+console to ask on, the script stops at the plan and prints the line to re-run. `SETUP.md` ("Windows") has the rest:
+the `slopymem` command and your PATH, what is not there yet, and the known limits.
 
 ## Harnesses
 
@@ -152,6 +180,8 @@ instead. `slopymem scan-store <name>` reports look-alikes already sitting in a s
 them.
 
 ## Updating
+
+This section is about Linux. On Windows there is no `slopymem update` yet; see `SETUP.md` ("Windows").
 
 ```bash
 slopymem update

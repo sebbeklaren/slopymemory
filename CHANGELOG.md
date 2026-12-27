@@ -3,6 +3,22 @@
 What a user of slopymemory notices, newest first. A release that changes the code the store servers run says so:
 restart each running store with `slopymem stop <name>` and `slopymem start <name>`.
 
+## 0.7.0
+
+Restart your stores: `slopymem stop <name>` then `slopymem start <name>` (an automatic update does this for you).
+
+- New: Windows support for Claude Code (Windows 10/11 x64, PowerShell 5.1 or 7, no admin, no Git). `install.ps1`
+  installs it, and an agent can run it to the end (`-Plan -Json`, then `-Yes`). See SETUP.md ("Windows").
+- Not yet on Windows: Codex, automatic updates (and `slopymem update`), and a finished uninstall.
+- Known gap: a store's local port answers any program on the same machine without a password, on Linux as on Windows;
+  a per-install token comes in a later release.
+- Linux too: the message for a store server that does not stop in time now says it was "asked to stop".
+- Linux too: text files are read and written as UTF-8 whatever the system locale (under a non-UTF-8 locale they are
+  now read as UTF-8).
+- Linux too: a file with Windows (CRLF) line endings keeps them when slopymemory adds to or rewrites it, so
+  `slopymem harness-memory off` then `on` gives such a file back byte for byte.
+- On Windows, `slopymem doctor` warns when Claude Code is older than 2.1.139, which the session-start hook needs.
+
 ## 0.6.11
 
 Restart your stores: `slopymem stop <name>` then `slopymem start <name>` (an automatic update does this for you).
