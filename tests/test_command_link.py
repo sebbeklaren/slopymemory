@@ -79,6 +79,8 @@ def test_on_path_compares_resolved_entries(tmp_path):
 def windows(monkeypatch):
     monkeypatch.setattr(platform_ops, "IS_WINDOWS", True)
     monkeypatch.setattr(platform_ops, "_oem_codepage", lambda: 850)
+    monkeypatch.setattr(platform_ops, "short_path", lambda p: p)         # a volume without short names, unless said
+    monkeypatch.delenv("USERPROFILE", raising=False)
 
 
 def _exe(root):
@@ -148,3 +150,23 @@ def test_link_command_on_windows_writes_a_cmd_shim_and_leaves_a_foreign_one(tmp_
     (b / "slopymem.cmd").write_bytes(b"theirs\r\n")
     assert cli.main(["link-command", "--yes"]) == 0
     assert "not slopymemory's" in capsys.readouterr().out and (b / "slopymem.cmd").read_bytes() == b"theirs\r\n"
+
+
+def test_under_the_profile_a_non_ascii_name_is_left_to_cmd_to_fill_in(tmp_path, windows, monkeypatch):
+    """The default home is under %USERPROFILE%, and the user's name is where the letter usually is. cmd fills the
+    variable in itself, so the file is ASCII and works in any console code page (a UTF-8 console misreads OEM bytes)."""
+    profile = tmp_path / "Åsa"
+    monkeypatch.setenv("USERPROFILE", str(profile))
+    t, b = _exe(profile / ".slopymemory"), tmp_path / "bin"
+    cl.ensure(b, t)
+    rest = str(t)[len(str(profile)):]
+    assert (b / "slopymem.cmd").read_bytes() == f'@"%USERPROFILE%{rest}" %*\r\n'.encode("ascii")
+    assert cl.state(b, t) == "present" and cl.points_to(cl.link(b)) == t
+
+
+def test_an_ascii_short_path_comes_before_the_code_page(tmp_path, windows, monkeypatch):
+    t, b = _exe(tmp_path / "Åsa Öberg"), tmp_path / "bin"
+    short = tmp_path / "SABERG~1" / "venv" / "Scripts" / "slopymem.exe"
+    monkeypatch.setattr(platform_ops, "short_path", lambda p: short if p == t else p)
+    cl.ensure(b, t)
+    assert (b / "slopymem.cmd").read_bytes() == f'@"{short}" %*\r\n'.encode("ascii")

@@ -145,21 +145,42 @@ def command_file(name: str) -> str:
     return f"{name}.cmd" if IS_WINDOWS else name
 
 
+_PROFILE = "%USERPROFILE%"
+
+
+def _shim_forms(target: Path):
+    """The ways to write `target` in a batch file, best first. ASCII reads the same in every console code page: the
+    path as it is; then, under the user's profile (where the home is by default, and the user's name is where a
+    letter past ASCII usually sits), `%USERPROFILE%` and the rest, which cmd fills in itself; then the short (8.3)
+    form. Last the letters themselves, for a console in the OEM code page. `%` means a variable to cmd: doubled."""
+    text = str(target)
+    doubled = text.replace("%", "%%")
+    if text.isascii():
+        yield doubled
+    profile = os.environ.get("USERPROFILE", "").rstrip("\\/")
+    rest = text[len(profile):]
+    if profile and text.lower().startswith(profile.lower()) and rest[:1] in ("\\", "/") and rest.isascii():
+        yield _PROFILE + rest.replace("%", "%%")
+    short = str(short_path(target))
+    if short.isascii():
+        yield short.replace("%", "%%")
+    yield doubled
+    yield short.replace("%", "%%")
+
+
 def _shim(target: Path) -> bytes:
-    """The shim's content: one line that runs `target` with our arguments. cmd.exe reads a `.cmd` in the OEM code
-    page, so it is written in that; a path the page has no letters for goes by its short (8.3) form. Inside the quotes
-    only `%` means something to cmd in a file: doubled. OSError when neither form can be written."""
+    """The shim's content: one line that runs `target` with our arguments, in the OEM code page, which is what cmd.exe
+    reads a `.cmd` in unless the console was switched. OSError when no form of the path can be written in it."""
     codec = f"cp{_oem_codepage()}"
-    for form in (lambda: target, lambda: short_path(target)):
-        line = '@"' + str(form()).replace("%", "%%") + '" %*\r\n'
+    try:
+        "".encode(codec)
+    except LookupError:                                       # a code page Python does not know: ASCII alone is safe
+        codec = "ascii"
+    for form in _shim_forms(target):
         try:
-            return line.encode(codec)
+            return f'@"{form}" %*\r\n'.encode(codec)
         except UnicodeEncodeError:
             pass
-        except LookupError:                                   # a code page Python does not know: ASCII alone is safe
-            codec = "ascii"
-            with contextlib.suppress(UnicodeEncodeError):
-                return line.encode(codec)
     raise OSError(f"{target} cannot be written in the console's code page and Windows gives no short (8.3) path for it")
 
 
@@ -177,7 +198,11 @@ def link_target(link: Path) -> Path | None:
     except OSError:
         return None
     m = re.fullmatch(r'@"([^"\r\n]+)" %\*(?:\r?\n)?', text)
-    return Path(m[1].replace("%%", "%")) if m else None
+    if not m:
+        return None
+    if m[1].startswith(_PROFILE):                             # written by `_shim_forms`; a literal `%` is doubled
+        return Path(os.environ.get("USERPROFILE", "") + m[1][len(_PROFILE):].replace("%%", "%"))
+    return Path(m[1].replace("%%", "%"))
 
 
 def links_to(link: Path, target: Path) -> bool:

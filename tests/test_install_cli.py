@@ -638,10 +638,10 @@ def test_link_command_says_how_when_the_folder_is_not_on_path(tmp_home, tmp_path
 def test_link_command_declined_or_foreign_is_not_a_failure(tmp_home, tmp_path, monkeypatch):
     b = _bin(tmp_path, monkeypatch)
     code, out = run(["link-command"], stdin="n\n")
-    assert code == 0 and "not linked; the command is" in out and not (cl.link(b)).exists()
-    b.mkdir(); (cl.link(b)).write_text("theirs")
+    assert code == 0 and "not linked; the command is" in out and not cl.link(b).exists()
+    b.mkdir(); cl.link(b).write_text("theirs")
     code, out = run(["link-command", "--yes"])
-    assert code == 0 and "not slopymemory's" in out and (cl.link(b)).read_text() == "theirs"
+    assert code == 0 and "not slopymemory's" in out and cl.link(b).read_text() == "theirs"
 
 
 def test_uninstall_lists_and_removes_the_command_link_but_never_a_foreign_one(tmp_home, tmp_path, monkeypatch, fake_pg):
@@ -652,7 +652,7 @@ def test_uninstall_lists_and_removes_the_command_link_but_never_a_foreign_one(tm
     code, out = run(["uninstall"], stdin="y\ny\n")
     head = out[:out.index("remove these?")]
     assert code == 0 and f"the command link {cl.link(b)}" in head
-    assert f"removed the command link {cl.link(b)}" in out and not (cl.link(b)).is_symlink()
+    assert f"removed the command link {cl.link(b)}" in out and not cl.link(b).exists()
 
 
 def test_a_no_at_install_time_is_remembered_and_an_explicit_run_asks_again(tmp_home, tmp_path, monkeypatch):
@@ -661,11 +661,11 @@ def test_a_no_at_install_time_is_remembered_and_an_explicit_run_asks_again(tmp_h
     tmp_home.mkdir(exist_ok=True)
     b = _bin(tmp_path, monkeypatch)
     code, out = run(["link-command", "--installer"], stdin="n\n")
-    assert code == 0 and not (cl.link(b)).exists()
+    assert code == 0 and not cl.link(b).exists()
     code, out = run(["link-command", "--installer", "--yes"])
-    assert code == 0 and "you said no earlier" in out and "slopymem link-command" in out and not (cl.link(b)).exists()
+    assert code == 0 and "you said no earlier" in out and "slopymem link-command" in out and not cl.link(b).exists()
     code, out = run(["link-command"], stdin="y\n")
-    assert code == 0 and (cl.link(b)).is_symlink()
+    assert code == 0 and cl.points_to(cl.link(b)) is not None
     code, out = run(["link-command", "--installer"], stdin="")
     assert "already linked" in out
 
@@ -683,16 +683,16 @@ def test_register_existing_only_registers_nothing_new_and_says_what_waits(tmp_ho
 def test_link_command_existing_only_with_no_link_makes_none_and_asks_nothing(tmp_home, tmp_path, monkeypatch):
     b = _bin(tmp_path, monkeypatch)
     code, out = run(["link-command", "--installer", "--existing-only"], stdin="y\n")
-    assert code == 0 and not (cl.link(b)).exists() and "?" not in out
+    assert code == 0 and not cl.link(b).exists() and "?" not in out
     assert "offer waiting: " in out
-    b.mkdir(); (cl.link(b)).write_text("theirs")                            # foreign: left, no question
+    b.mkdir(); cl.link(b).write_text("theirs")                            # foreign: left, no question
     code, out = run(["link-command", "--installer", "--existing-only", "--yes"])
-    assert code == 0 and (cl.link(b)).read_text() == "theirs"
+    assert code == 0 and cl.link(b).read_text() == "theirs"
 
 
 def test_link_command_existing_only_repoints_a_stale_link_of_ours(tmp_home, tmp_path, monkeypatch):
     b = _bin(tmp_path, monkeypatch); b.mkdir()
-    (cl.link(b)).symlink_to(platform_ops.venv_program(tmp_path / "old" / "venv", "slopymem"))
+    platform_ops.write_link(cl.link(b), platform_ops.venv_program(tmp_path / "old" / "venv", "slopymem"))
     code, out = run(["link-command", "--installer", "--existing-only", "--yes"])
     assert code == 0 and cl.points_to(cl.link(b)) == platform_ops.venv_program(tmp_home / "venv", "slopymem")
 
@@ -719,7 +719,7 @@ def test_link_command_refuses_a_target_that_does_not_exist(tmp_home, tmp_path, m
     for argv in (["link-command", "--yes"], ["link-command", "--installer", "--yes"]):
         code, out = run(argv)
         assert code == 0 and f"slopymem not linked: {py.parent / platform_ops.exe('slopymem')} does not exist" in out
-        assert len(out.strip().splitlines()) == 1 and not (cl.link(b)).is_symlink()
+        assert len(out.strip().splitlines()) == 1 and not cl.link(b).exists()
 
 
 def test_uninstall_removes_the_marks_that_only_an_update_may_carry_and_keeps_the_stores(tmp_home, tmp_path, monkeypatch, fake_pg):
@@ -737,7 +737,7 @@ def test_uninstall_removes_the_marks_that_only_an_update_may_carry_and_keeps_the
 def test_link_command_words_the_stale_question_as_a_replacement(tmp_home, tmp_path, monkeypatch):
     b = _bin(tmp_path, monkeypatch); b.mkdir()
     old = platform_ops.venv_program(tmp_path / "old" / "venv", "slopymem")
-    (cl.link(b)).symlink_to(old)
+    platform_ops.write_link(cl.link(b), old)
     target = platform_ops.venv_program(tmp_home / "venv", "slopymem")
     code, out = run(["link-command"], stdin="n\n")
     assert f"replace the slopymem link in {b} (it points to {old}) with one to {target}?" in out

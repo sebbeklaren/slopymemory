@@ -147,10 +147,23 @@ jobs:
         run: |
           $shim = "$env:USERPROFILE\.local\bin\slopymem.cmd"
           if (-not (Test-Path -LiteralPath $shim)) { Write-Output "FAIL: no $shim"; exit 1 }
+          # this home is outside what the shim can write in ASCII ("Åsa" is its own short name), so it holds the letter
+          # in the OEM code page: run under that one; the runner's console is not in it
+          $was = (chcp.com) -replace '\D'; $oem = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Nls\CodePage').OEMCP
+          Write-Output "console code page $was, OEM code page $oem"; Get-Content -LiteralPath $shim -Encoding oem
+          chcp.com $oem | Out-Null
           $out = cmd.exe /d /c "`"$shim`" list"; $out
           if ($LASTEXITCODE -or "$out" -notmatch 'proj') { Write-Output "FAIL: cmd.exe could not run the shim"; exit 1 }
           $out = & $shim list; $out
           if ($LASTEXITCODE -or "$out" -notmatch 'proj') { Write-Output "FAIL: PowerShell could not run the shim"; exit 1 }
+          # the default home's case, a letter in the user's name: %USERPROFILE% in the file, run in a UTF-8 console
+          $real = $env:USERPROFILE; $env:USERPROFILE = $env:SLOPYMEM_HOME
+          & $env:VPY -c "import os; from pathlib import Path; from slopymemory import platform_ops as p; h = Path(os.environ['SLOPYMEM_HOME']); f = Path(os.environ['RUNNER_TEMP']) / 'profile-shim.cmd'; p.write_link(f, h / 'venv' / 'Scripts' / 'slopymem.exe'); print(ascii(f.read_bytes())); assert p.links_to(f, h / 'venv' / 'Scripts' / 'slopymem.exe') and b'%USERPROFILE%' in f.read_bytes()"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          chcp.com 65001 | Out-Null
+          $out = cmd.exe /d /c "`"$env:RUNNER_TEMP\profile-shim.cmd`" list"; $out
+          $code = $LASTEXITCODE; $env:USERPROFILE = $real; chcp.com $was | Out-Null
+          if ($code -or "$out" -notmatch 'proj') { Write-Output "FAIL: the %USERPROFILE% shim did not run in a UTF-8 console"; exit 1 }
           New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\no store" | Out-Null
           $py = @'
           import json, os, subprocess, sys

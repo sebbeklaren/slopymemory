@@ -814,7 +814,7 @@ def test_existing_only_still_replaces_a_stale_offer_line_and_a_stale_hook(tmp_pa
     f = _registration_flow(tmp_path, monkeypatch, registered=True)
     f.write_text(f"# slopymemory\n{OLDER_LINE}\n")
     settings = tmp_path / ".claude" / "settings.json"
-    claude_hook.ensure(settings, claude_hook.command("/old/venv/bin/slopymem"))
+    claude_hook.ensure(settings, claude_hook.command(str(platform_ops.venv_program(Path("/old/venv"), "slopymem"))))
     assert harnesses.register("claude-code", yes=True, existing_only=True) == 0
     assert f.read_text() == f"# slopymemory\n{harnesses.OFFER_LINE}\n"
     assert claude_hook.state(settings, harnesses.hook_command()) == "present"
