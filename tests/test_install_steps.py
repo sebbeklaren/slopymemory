@@ -3,7 +3,7 @@ in this file: the one function that asks a server for a size is stubbed."""
 import json
 import pytest
 from slopymemory import install_steps as s
-from slopymemory import platform_ops
+from slopymemory import install_plan, platform_ops
 
 LOCK = '''
 [[package]]
@@ -465,3 +465,37 @@ def test_preflight_on_windows_arm_stops_before_any_download_and_says_why(tmp_pat
     assert s.preflight(tmp_path / "venv", yes=True, lock=lock, cache=tmp_path / "empty-cache") == 1
     out = capsys.readouterr().out
     assert "ARM64" in out and "x64" in out and "download:" not in out
+
+
+def _windows_run(printed: str):
+    """`subprocess.run` as Windows answers a UTF-8 program: decoded with the ANSI code page unless an encoding is
+    given, and `stdout` None when that fails (the error dies in subprocess's reader thread)."""
+    def run(args, **kw):
+        try:
+            out = printed.encode("utf-8").decode(kw.get("encoding") or "cp1252", kw.get("errors") or "strict")
+        except UnicodeDecodeError:
+            out = None
+        return s.subprocess.CompletedProcess(args, 0, stdout=out, stderr="")
+    return run
+
+
+@pytest.mark.parametrize("name", ["Álvaro", "Łukasz"])          # UTF-8 bytes cp1252 has no letter for
+def test_uvs_paths_are_read_as_utf8_whatever_the_user_name(monkeypatch, name):
+    cache = rf"C:\Users\{name}\AppData\Local\uv\cache"
+    monkeypatch.setattr(s.subprocess, "run", _windows_run(cache + "\n"))
+    assert s.uv_cache_dir() == s.Path(cache)
+    assert s.find_python() == cache                           # any path uv prints
+
+
+def test_a_pythons_version_is_read_as_utf8_and_never_as_the_ansi_code_page(monkeypatch):
+    asked = []                                          # digits only: no text could show the difference
+    def run(args, **kw):
+        if args[0] == "uv":
+            raise OSError("no uv")
+        asked.append((kw.get("encoding"), kw.get("errors")))
+        return _windows_run("3 13\n")(args, **kw)
+    monkeypatch.setattr(s.subprocess, "run", run)
+    monkeypatch.setattr(s.shutil, "which", lambda n: "/x/" + n)
+    assert s.find_python() == "/x/python3.13"
+    assert install_plan._python_version("/x/python3.13") == (3, 13)
+    assert asked == [("utf-8", "replace")] * 2

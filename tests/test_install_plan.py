@@ -372,3 +372,15 @@ def test_the_windows_folders_are_the_ones_uv_itself_names(monkeypatch):
         return Path(subprocess.run(["uv", *args], capture_output=True, encoding="utf-8", check=True, timeout=60).stdout.strip())
     assert install_plan._uv_cache() == uv("cache", "dir")
     assert install_plan._uv_python_dir() == uv("python", "dir")
+
+
+def test_plan_on_windows_names_the_registry_entry_of_the_python_it_downloads(tmp_path, quiet, as_windows, monkeypatch):
+    _no_tools(monkeypatch)
+    note = next(d for d in _plan(tmp_path, [])["downloads"] if d["what"] == "python")["note"]
+    assert r"HKCU\Software\Python" in note
+
+
+def test_plan_on_linux_names_no_registry(tmp_path, quiet, as_linux, monkeypatch):
+    _no_tools(monkeypatch)
+    note = next(d for d in _plan(tmp_path, [])["downloads"] if d["what"] == "python")["note"]
+    assert note == "Python 3.13 through uv (about 30 MB)"

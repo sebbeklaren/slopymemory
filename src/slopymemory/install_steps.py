@@ -166,7 +166,7 @@ def remote_size(url: str) -> int | None:
 
 def uv_cache_dir() -> Path | None:
     try:
-        out = subprocess.run(["uv", "cache", "dir"], capture_output=True, text=True, check=True, timeout=30).stdout.strip()
+        out = subprocess.run(["uv", "cache", "dir"], capture_output=True, encoding="utf-8", errors="replace", check=True, timeout=30).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return None
     return Path(out) if out else None
@@ -227,7 +227,7 @@ def find_python() -> str | None:
     `install.sh` step 1 does the same in bash (it has no Python yet at that point); this is the tested reference
     for the message and the order, kept in step with the script by hand."""
     try:
-        out = subprocess.run(["uv", "python", "find", "--system", "3.13"], capture_output=True, text=True, check=True, timeout=60).stdout.strip()
+        out = subprocess.run(["uv", "python", "find", "--system", "3.13"], capture_output=True, encoding="utf-8", errors="replace", check=True, timeout=60).stdout.strip()
         if out:
             return out
     except (OSError, subprocess.SubprocessError):
@@ -237,7 +237,7 @@ def find_python() -> str | None:
             continue
         try:
             v = subprocess.run([found, "-c", "import sys; print(sys.version_info[0], sys.version_info[1])"],
-                               capture_output=True, text=True, check=True, timeout=30).stdout.split()
+                               capture_output=True, encoding="utf-8", errors="replace", check=True, timeout=30).stdout.split()
             if tuple(int(x) for x in v) >= (3, 13):
                 return found
         except (OSError, ValueError, subprocess.SubprocessError):

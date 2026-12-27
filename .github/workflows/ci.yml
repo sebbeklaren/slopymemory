@@ -74,7 +74,7 @@ jobs:
           if ($LASTEXITCODE) { $json; exit $LASTEXITCODE }
           $json
           $plan = $json | ConvertFrom-Json
-          if ($plan.blockers.Count -or $plan.long_paths -isnot [bool] -or $plan.update_check.enabled) { Write-Output "FAIL: not the plan expected of this runner"; exit 1 }
+          if ($plan.blockers.Count -or $plan.long_paths -isnot [bool] -or $plan.update_check.enabled -or $plan.auto_update.enabled) { Write-Output "FAIL: not the plan expected of this runner"; exit 1 }
 
   e2e-embedded:
     runs-on: ubuntu-26.04
