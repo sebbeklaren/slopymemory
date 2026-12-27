@@ -6,6 +6,7 @@ import pytest
 from slopymemory import command_link as cl
 from slopymemory import platform_ops
 from portable import WINDOWS
+import shutil
 import subprocess
 import sys
 
@@ -94,7 +95,7 @@ def test_the_shim_is_one_quoted_line_with_crlf_in_the_oem_code_page(tmp_path, wi
     t, b = _exe(tmp_path / "Åsa Öberg" / "home"), tmp_path / "bin"
     assert cl.link(b) == b / "slopymem.cmd" and cl.state(b, t) == "absent"
     assert cl.ensure(b, t) is True and cl.ensure(b, t) is False
-    assert (b / "slopymem.cmd").read_bytes() == f'@"{t}" %* & exit /b\r\n'.encode("cp850")
+    assert (b / "slopymem.cmd").read_bytes() == f'@(goto) 2>nul & "{t}" %*\r\n'.encode("cp850")
     assert cl.state(b, t) == "present" and cl.points_to(cl.link(b)) == t
     assert cl.remove(b, t) is True and not (b / "slopymem.cmd").exists()
 
@@ -111,7 +112,7 @@ def test_a_path_the_code_page_cannot_write_goes_by_its_short_path(tmp_path, wind
     short = tmp_path / "LUKASZ~1" / "venv" / "Scripts" / "slopymem.exe"
     monkeypatch.setattr(platform_ops, "short_path", lambda p: short if p == t else p)
     assert cl.ensure(b, t) is True
-    assert (b / "slopymem.cmd").read_bytes() == f'@"{short}" %* & exit /b\r\n'.encode("ascii")
+    assert (b / "slopymem.cmd").read_bytes() == f'@(goto) 2>nul & "{short}" %*\r\n'.encode("ascii")
     assert cl.state(b, t) == "present"
     monkeypatch.setattr(platform_ops, "short_path", lambda p: p)          # a volume without short names
     (b / "slopymem.cmd").unlink()
@@ -147,7 +148,7 @@ def test_link_command_on_windows_writes_a_cmd_shim_and_leaves_a_foreign_one(tmp_
     monkeypatch.setenv("SLOPYMEM_PYTHON", str(python))
     assert cli.main(["link-command", "--yes"]) == 0
     out = capsys.readouterr().out
-    assert f"slopymem linked in {b}" in out and (b / "slopymem.cmd").read_bytes() == f'@"{t}" %* & exit /b\r\n'.encode("cp850")
+    assert f"slopymem linked in {b}" in out and (b / "slopymem.cmd").read_bytes() == f'@(goto) 2>nul & "{t}" %*\r\n'.encode("cp850")
     assert f"{b} is not on your PATH" in out and "export" not in out and out.rstrip().endswith(str(b))
     (b / "slopymem.cmd").write_bytes(b"theirs\r\n")
     assert cli.main(["link-command", "--yes"]) == 0
@@ -162,7 +163,7 @@ def test_under_the_profile_a_non_ascii_name_is_left_to_cmd_to_fill_in(tmp_path, 
     t, b = _exe(profile / ".slopymemory"), tmp_path / "bin"
     cl.ensure(b, t)
     rest = str(t)[len(str(profile)):]
-    assert (b / "slopymem.cmd").read_bytes() == f'@"%USERPROFILE%{rest}" %* & exit /b\r\n'.encode("ascii")
+    assert (b / "slopymem.cmd").read_bytes() == f'@(goto) 2>nul & "%USERPROFILE%{rest}" %*\r\n'.encode("ascii")
     assert cl.state(b, t) == "present" and cl.points_to(cl.link(b)) == t
 
 
@@ -171,22 +172,35 @@ def test_an_ascii_short_path_comes_before_the_code_page(tmp_path, windows, monke
     short = tmp_path / "SABERG~1" / "venv" / "Scripts" / "slopymem.exe"
     monkeypatch.setattr(platform_ops, "short_path", lambda p: short if p == t else p)
     cl.ensure(b, t)
-    assert (b / "slopymem.cmd").read_bytes() == f'@"{short}" %* & exit /b\r\n'.encode("ascii")
+    assert (b / "slopymem.cmd").read_bytes() == f'@(goto) 2>nul & "{short}" %*\r\n'.encode("ascii")
 
 
 def test_a_shim_of_the_earlier_one_line_form_is_ours_and_is_rewritten(tmp_path, windows):
     t, b = _exe(tmp_path / "home"), tmp_path / "bin"
     b.mkdir(); (b / "slopymem.cmd").write_bytes(f'@"{t}" %*\r\n'.encode("cp850"))
     assert cl.points_to(cl.link(b)) == t and cl.state(b, t) == "stale"
-    assert cl.ensure(b, t) is True and (b / "slopymem.cmd").read_bytes() == f'@"{t}" %* & exit /b\r\n'.encode("cp850")
+    assert cl.ensure(b, t) is True and (b / "slopymem.cmd").read_bytes() == f'@(goto) 2>nul & "{t}" %*\r\n'.encode("cp850")
 
 
 @pytest.mark.skipif(not WINDOWS, reason="needs cmd.exe")
-def test_a_shim_deleted_while_it_runs_keeps_the_exit_code_and_says_nothing(tmp_path):
-    """`slopymem uninstall` deletes the shim it was started through: cmd must not go back to the file for more."""
+@pytest.mark.parametrize("delete", [False, True])
+def test_the_shim_keeps_the_exit_code_also_when_it_is_deleted_while_it_runs(tmp_path, delete):
+    """`slopymem uninstall` deletes the shim it was started through: cmd must not go back to the file for more. And a
+    failing command must fail: `%* & exit /b` answered 0 (measured)."""
     link = tmp_path / "slopymem.cmd"
     platform_ops.write_link(link, Path(sys.executable))
-    done = subprocess.run(["cmd.exe", "/d", "/c", str(link), "-c", "import os, sys; os.remove(sys.argv[1]); sys.exit(3)",
-                           str(link)], capture_output=True, timeout=60)
-    assert not link.exists()
-    assert (done.returncode, done.stderr) == (3, b""), done.stderr
+    code = "import os, sys; sys.argv[2] == 'True' and os.remove(sys.argv[1]); print(sys.argv[3]); sys.exit(3)"
+    done = subprocess.run(["cmd.exe", "/d", "/c", str(link), "-c", code, str(link), str(delete), "a b"],
+                          capture_output=True, timeout=60)
+    assert (done.returncode, done.stdout.strip(), done.stderr) == (3, b"a b", b""), done
+    assert link.exists() is not delete
+
+
+@pytest.mark.skipif(not WINDOWS, reason="needs cmd.exe")
+def test_the_shim_runs_a_program_under_a_folder_with_a_percent_and_an_ampersand(tmp_path):
+    program = tmp_path / "100% & co" / "x.exe"; program.parent.mkdir()
+    shutil.copy(Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe", program)
+    link = tmp_path / "slopymem.cmd"
+    platform_ops.write_link(link, program)
+    done = subprocess.run(["cmd.exe", "/d", "/c", str(link), "/d", "/c", "exit 3"], capture_output=True, timeout=60)
+    assert (done.returncode, done.stderr) == (3, b""), done

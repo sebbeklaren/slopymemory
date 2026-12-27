@@ -951,6 +951,7 @@ def test_an_old_claude_code_is_said_by_register_and_the_doctor(tmp_home, fake_cl
 
 
 def test_the_version_is_not_asked_for_on_linux(monkeypatch):
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", False)
     monkeypatch.setattr(claude_code.subprocess, "run", lambda *a, **k: pytest.fail("ran claude"))
     assert claude_code.version_note() is None
 

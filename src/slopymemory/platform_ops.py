@@ -169,9 +169,12 @@ def _shim_forms(target: Path):
 
 
 def _shim(target: Path) -> bytes:
-    """The shim's content: one line that runs `target` with our arguments and ends the batch there (`exit /b` keeps
-    the program's exit code, and cmd does not go back to a file `uninstall` has deleted), in the OEM code page, which is what cmd.exe
-    reads a `.cmd` in unless the console was switched. OSError when no form of the path can be written in it."""
+    """The shim's content: one line that runs `target` with our arguments, in the OEM code page, which is what cmd.exe
+    reads a `.cmd` in unless the console was switched. OSError when no form of the path can be written in it.
+
+    `(goto) 2>nul` leaves the batch before the program starts, and the rest of the line still runs: cmd never goes
+    back to the file, which `uninstall` deletes, and the program's exit code is cmd's. Measured on Windows: without
+    it a deleted shim answers 1 and "The batch file cannot be found"; `%* & exit /b` answers 0 for a failure."""
     codec = f"cp{_oem_codepage()}"
     try:
         "".encode(codec)
@@ -179,7 +182,7 @@ def _shim(target: Path) -> bytes:
         codec = "ascii"
     for form in _shim_forms(target):
         try:
-            return f'@"{form}" %* & exit /b\r\n'.encode(codec)
+            return f'@(goto) 2>nul & "{form}" %*\r\n'.encode(codec)
         except UnicodeEncodeError:
             pass
     raise OSError(f"{target} cannot be written in the console's code page and Windows gives no short (8.3) path for it")
@@ -198,7 +201,7 @@ def link_target(link: Path) -> Path | None:
             text = data.decode("ascii", errors="replace")
     except OSError:
         return None
-    m = re.fullmatch(r'@"([^"\r\n]+)" %\*(?: & exit /b)?(?:\r?\n)?', text)      # without `exit /b`: the earlier form
+    m = re.fullmatch(r'@(?:\(goto\) 2>nul & )?"([^"\r\n]+)" %\*(?:\r?\n)?', text)      # without `(goto)`: the earlier form
     if not m:
         return None
     if m[1].startswith(_PROFILE):                             # written by `_shim_forms`; a literal `%` is doubled
