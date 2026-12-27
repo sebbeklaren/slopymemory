@@ -20,6 +20,9 @@ from . import install_steps as st
 from . import harnesses as hs
 
 SCHEMA = 1
+# Windows without long paths stops at 259 characters; the longest file a venv holds (torch) lies this far below it.
+MAX_PATH, VENV_DEPTH = 259, 160
+WINDOWS_NO_UPDATES = "automatic updates on Windows come in a later release"
 
 
 def _version() -> str:
@@ -33,11 +36,23 @@ def _env_dir(var: str, xdg: str, default: Path, *rest: str) -> Path:
     return Path(os.environ.get(xdg) or default).joinpath(*rest)
 
 
+def _known_folder(var: str, *default: str) -> Path:
+    """Windows' `%LOCALAPPDATA%` or `%APPDATA%`; uv does not read the XDG variables for these."""
+    return Path(os.environ.get(var) or Path.home().joinpath("AppData", *default))
+
+
 def _uv_cache() -> Path:
+    if platform_ops.IS_WINDOWS:
+        return Path(os.environ.get("UV_CACHE_DIR") or _known_folder("LOCALAPPDATA", "Local") / "uv" / "cache")
     return _env_dir("UV_CACHE_DIR", "XDG_CACHE_HOME", Path.home() / ".cache", "uv")
 
 
 def _uv_python_dir() -> Path:
+    if platform_ops.IS_WINDOWS:
+        if (d := os.environ.get("UV_PYTHON_INSTALL_DIR")):
+            return Path(d)
+        uv = _known_folder("APPDATA", "Roaming") / "uv"
+        return (uv / "data" if (uv / "data").is_dir() else uv) / "python"   # an older uv's `data` folder is kept
     return _env_dir("UV_PYTHON_INSTALL_DIR", "XDG_DATA_HOME", Path.home() / ".local" / "share", "uv", "python")
 
 
@@ -46,6 +61,14 @@ def _bin_dir() -> Path:
     if (d := os.environ.get("UV_PYTHON_BIN_DIR") or os.environ.get("XDG_BIN_HOME")):
         return Path(d)
     return Path.home() / ".local" / "bin"
+
+
+def _uv_config_dir() -> Path:
+    """Where uv's installer leaves its receipt."""
+    if platform_ops.IS_WINDOWS:
+        d = os.environ.get("XDG_CONFIG_HOME")
+        return (Path(d) if d else _known_folder("LOCALAPPDATA", "Local")) / "uv"
+    return _env_dir("XDG_CONFIG_HOME", "XDG_CONFIG_HOME", Path.home() / ".config") / "uv"
 
 
 def _python_version(exe: str) -> tuple[int, int] | None:
@@ -131,7 +154,17 @@ def plan(venv: Path, home: Path, *, harness: bool = True, postgres: str | None =
     lock = Path(lock) if lock is not None else st.checkout_lock()
     cache = (_uv_cache() if _uv_cache().is_dir() else None) if cache == "auto" else cache
     blockers, downloads, writes = [], [], [str(home)]
-    if platform.system() != "Linux":
+    windows = platform_ops.IS_WINDOWS
+    long_paths = platform_ops.long_paths_enabled() if windows else None
+    if windows:
+        if (why := platform_ops.unsupported_machine()):
+            blockers.append(why)
+        if not long_paths and len(str(venv)) + VENV_DEPTH > MAX_PATH:
+            blockers.append(f"the path of the venv is too long for Windows without long paths ({len(str(venv))} characters, "
+                            f"at most {MAX_PATH - VENV_DEPTH}): {venv}. Either enable long paths (LongPathsEnabled = 1 under "
+                            r"HKLM\SYSTEM\CurrentControlSet\Control\FileSystem; needs admin rights), or set SLOPYMEM_HOME to "
+                            "a shorter folder")
+    elif platform.system() != "Linux":
         blockers.append(f"the installer is Linux only; this is {platform.system()}")
     ok, msg = st.check_tools()
     if not ok:
@@ -140,10 +173,11 @@ def plan(venv: Path, home: Path, *, harness: bool = True, postgres: str | None =
     if free < st.MIN_FREE_BYTES:
         blockers.append(f"only {free / 2**30:.1f} GB free where the venv goes; the install wants 4 GB")
     if shutil.which("uv") is None:
-        if shutil.which("curl") is None:
+        if not windows and shutil.which("curl") is None:        # Windows' installer is fetched by PowerShell
             blockers.append("uv is not installed and curl is not there to fetch its installer")
-        downloads.append({"what": "uv", "bytes": None, "note": "the official installer from astral.sh"})
-        writes += [str(_bin_dir()), str(_env_dir("XDG_CONFIG_HOME", "XDG_CONFIG_HOME", Path.home() / ".config") / "uv")]
+        downloads.append({"what": "uv", "bytes": None,
+                          "note": "the official installer from astral.sh" + ("; it adds its folder to your user PATH" if windows else "")})
+        writes += [str(_bin_dir()), str(_uv_config_dir())]
     if not _has_python313():
         downloads.append({"what": "python", "bytes": None, "note": "Python 3.13 through uv (about 30 MB)"})
         writes += [str(_uv_python_dir()), str(_bin_dir())]
@@ -169,25 +203,34 @@ def plan(venv: Path, home: Path, *, harness: bool = True, postgres: str | None =
                      else [str(home / "pg") + " (only if the embedded one is chosen)"]),
           "note": ("PostgreSQL 18 + pgvector from a package, under the home" if postgres == "embedded" else
                    "the system Postgres gets one database per store, and a scratch database to verify it")}
+    if windows:                                     # the installer's own copy of the code
+        writes.append(str(home / "src"))
+    checks = {"enabled": update_check,
+              "note": "once a day, `git ls-remote` against the remote of the clone it was installed from; "
+                      "nothing about you is sent. Off: --no-update-check"}
+    updating = {"enabled": _recorded_auto(home) if auto_update is None else auto_update,
+                "note": "after a session ends: newest release tag, stores backed up first, nothing new "
+                        "added to other programs. Off: --no-auto-update"}
+    if windows:
+        checks = {"enabled": False, "note": WINDOWS_NO_UPDATES, "reason": WINDOWS_NO_UPDATES}
+        updating = {"enabled": False, "note": WINDOWS_NO_UPDATES}
     launcher = str(platform_ops.venv_program(venv, "slopymem-mcp"))
     found = [h for h in (hs.KNOWN if known is None else known) if h.detect()] if harness else []
-    return {"schema": SCHEMA, "version": _version(), "home": str(home), "venv": str(venv),
-            "launcher": launcher, "unattended_flag": "--yes",
-            "writes": list(dict.fromkeys(writes)), "postgres": pg,
-            "update_check": {"enabled": update_check,
-                             "note": "once a day, `git ls-remote` against the remote of the clone it was installed from; "
-                                     "nothing about you is sent. Off: --no-update-check"},
-            "auto_update": {"enabled": _recorded_auto(home) if auto_update is None else auto_update,
-                            "note": "after a session ends: newest release tag, stores backed up first, nothing new "
-                                    "added to other programs. Off: --no-auto-update"},
-            "harnesses": [{"id": h.id, "name": h.name, "registered": h.registered(launcher), "config": h.config_hint,
-                           "instructions_file": str(h.instructions_file()) if h.instructions_file else None,
-                           "session_hook_file": str(h.session_hook()) if h.session_hook else None,
-                           "changes": _harness_changes(h, launcher)} for h in found],
-            "command_link": {"path": str(cl.bin_dir() / cl.NAME), "target": str(link_target), "state": link_state,
-                             "on_path": cl.on_path(cl.bin_dir(), os.environ.get("PATH", ""))},
-            "downloads": downloads, "free_bytes_needed": st.MIN_FREE_BYTES, "free_bytes": free,
-            "blockers": blockers}
+    out = {"schema": SCHEMA, "version": _version(), "home": str(home), "venv": str(venv),
+           "launcher": launcher, "unattended_flag": "--yes",
+           "writes": list(dict.fromkeys(writes)), "postgres": pg,
+           "update_check": checks, "auto_update": updating,
+           "harnesses": [{"id": h.id, "name": h.name, "registered": h.registered(launcher), "config": h.config_hint,
+                          "instructions_file": str(h.instructions_file()) if h.instructions_file else None,
+                          "session_hook_file": str(h.session_hook()) if h.session_hook else None,
+                          "changes": _harness_changes(h, launcher)} for h in found],
+           "command_link": {"path": str(cl.bin_dir() / cl.NAME), "target": str(link_target), "state": link_state,
+                            "on_path": cl.on_path(cl.bin_dir(), os.environ.get("PATH", ""))},
+           "downloads": downloads, "free_bytes_needed": st.MIN_FREE_BYTES, "free_bytes": free,
+           "blockers": blockers}
+    if windows:
+        out["long_paths"] = long_paths
+    return out
 
 
 def main(argv: list[str]) -> int:

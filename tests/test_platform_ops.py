@@ -596,3 +596,25 @@ def test_restrict_to_owner_reads_whoami_and_icacls_in_the_console_s_oem_code_pag
     assert platform_ops.console_text("Å".encode("cp850")) == "Å"
     monkeypatch.setattr(platform_ops, "IS_WINDOWS", False)
     assert platform_ops.console_text("Å".encode("utf-8")) == "Å"                # Linux: UTF-8, as before
+
+
+def _winreg(monkeypatch, value):
+    """A `winreg` that answers LongPathsEnabled with `value` (an exception class: raises it) and has no way to write."""
+    import contextlib, sys, types
+    def open_key(root, sub):
+        assert (root, sub) == ("HKLM", r"SYSTEM\CurrentControlSet\Control\FileSystem")
+        return contextlib.nullcontext("key")
+    def query(key, name):
+        assert name == "LongPathsEnabled"
+        if isinstance(value, type):
+            raise value()
+        return value, 4
+    monkeypatch.setitem(sys.modules, "winreg",
+                        types.SimpleNamespace(HKEY_LOCAL_MACHINE="HKLM", OpenKey=open_key, QueryValueEx=query))
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", True)
+
+
+@pytest.mark.parametrize("value, want", [(1, True), (0, False), (FileNotFoundError, False), (PermissionError, False)])
+def test_long_paths_are_read_from_the_registry_and_a_missing_value_is_off(monkeypatch, value, want):
+    _winreg(monkeypatch, value)
+    assert platform_ops.long_paths_enabled() is want

@@ -10,7 +10,7 @@ import pytest
 
 from slopymemory import install_plan, install_steps, platform_ops
 from slopymemory.harnesses import Harness, OFFER_LINE
-from portable import task_gap
+from portable import WINDOWS
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -35,6 +35,27 @@ def quiet(monkeypatch):
     monkeypatch.setattr(install_steps, "free_bytes", lambda path: 100 * 2**30)
     monkeypatch.setattr(install_steps, "check_tools", lambda: (True, "ss found"))
     monkeypatch.setattr(install_steps, "weights_complete", lambda model, rev: None)
+    monkeypatch.setattr(platform_ops, "long_paths_enabled", lambda: True)   # the runner's registry is not the subject
+
+
+@pytest.fixture
+def as_linux(monkeypatch):
+    """For what only Linux's plan says: on a Windows runner, plan as Linux does."""
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", False)
+    monkeypatch.setattr(install_plan.platform, "system", lambda: "Linux")
+
+
+@pytest.fixture
+def as_windows(monkeypatch, tmp_path):
+    """Plan as Windows does, on either system."""
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", True)
+    monkeypatch.setattr(install_plan.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(install_plan.platform, "machine", lambda: "AMD64")
+    for v in ("UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR", "UV_PYTHON_BIN_DIR", "XDG_BIN_HOME", "XDG_DATA_HOME",
+              "XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
+        monkeypatch.delenv(v, raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
 
 
 def _plan(tmp_path, known, **kw):
@@ -66,7 +87,6 @@ def test_no_harness_lists_no_harness_changes(tmp_path, quiet):
     assert _plan(tmp_path, [_harness(tmp_path)], harness=False)["harnesses"] == []
 
 
-@task_gap("the install plan blocks Windows until the installer accepts it")
 def test_the_plan_names_the_downloads_and_the_space(tmp_path, quiet):
     p = _plan(tmp_path, [])
     what = {d["what"]: d for d in p["downloads"]}
@@ -114,7 +134,7 @@ def test_install_sh_plan_json_prints_one_object_and_changes_nothing(tmp_path):
     assert _tree(home) == before
 
 
-def test_the_plan_says_what_the_daily_update_check_sends(tmp_path, quiet):
+def test_the_plan_says_what_the_daily_update_check_sends(tmp_path, quiet, as_linux):
     on = _plan(tmp_path, [])["update_check"]
     assert on["enabled"] is True and "git ls-remote" in on["note"]
     assert _plan(tmp_path, [], update_check=False)["update_check"]["enabled"] is False
@@ -173,13 +193,13 @@ def test_a_3_13_named_python3_is_found(tmp_path, quiet, monkeypatch):
     assert "python" not in {d["what"] for d in _plan(tmp_path, [])["downloads"]}
 
 
-def test_no_uv_names_the_installers_receipt_folder(tmp_path, quiet, monkeypatch):
+def test_no_uv_names_the_installers_receipt_folder(tmp_path, quiet, as_linux, monkeypatch):
     monkeypatch.setattr(install_plan.shutil, "which", lambda n: None if n == "uv" else "/usr/bin/" + n)
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     assert str(Path.home() / ".config" / "uv") in _plan(tmp_path, [])["writes"]
 
 
-def test_not_linux_and_no_curl_without_uv_are_blockers(tmp_path, quiet, monkeypatch):
+def test_not_linux_and_no_curl_without_uv_are_blockers(tmp_path, quiet, as_linux, monkeypatch):
     monkeypatch.setattr(install_plan.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(install_plan.shutil, "which", lambda n: None if n in ("uv", "curl") else "/usr/bin/" + n)
     blockers = " ".join(_plan(tmp_path, [])["blockers"])
@@ -252,7 +272,7 @@ def test_the_plan_names_the_command_link_and_its_folder(tmp_path, quiet, monkeyp
     assert str(b) in p["writes"]
 
 
-def test_the_plan_says_whether_slopymemory_will_update_itself(tmp_path, quiet):
+def test_the_plan_says_whether_slopymemory_will_update_itself(tmp_path, quiet, as_linux):
     on = _plan(tmp_path, [])["auto_update"]                                     # no record: the question's default, yes
     assert on == {"enabled": True, "note": "after a session ends: newest release tag, stores backed up first, nothing "
                                            "new added to other programs. Off: --no-auto-update"}
@@ -264,7 +284,7 @@ def test_the_plan_says_whether_slopymemory_will_update_itself(tmp_path, quiet):
     assert _plan(tmp_path, [])["auto_update"]["enabled"] is True
 
 
-def test_main_takes_the_automatic_update_answer_as_its_sixth_argument(tmp_path, quiet, monkeypatch, capsys):
+def test_main_takes_the_automatic_update_answer_as_its_sixth_argument(tmp_path, quiet, as_linux, monkeypatch, capsys):
     monkeypatch.setenv("SLOPYMEM_PLAN_OFFLINE", "1")
     monkeypatch.setattr(install_plan, "_packages", lambda lock, cache: {"what": "packages", "bytes": 0})
     for arg, want in (("no", False), ("yes", True), ("", True)):
@@ -280,3 +300,75 @@ def test_install_sh_plan_passes_no_auto_update(tmp_path):
                        capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stdout + r.stderr
     assert json.loads(r.stdout)["auto_update"]["enabled"] is False
+
+
+# ---- Windows -------------------------------------------------------------------------------------------------------
+
+def _no_tools(monkeypatch):
+    """A machine with no uv, no Python and no curl."""
+    monkeypatch.setattr(install_plan.shutil, "which", lambda n: None)
+
+
+def test_plan_on_windows_has_no_linux_blocker_and_windows_paths(tmp_path, quiet, as_windows, monkeypatch):
+    _no_tools(monkeypatch)
+    p = _plan(tmp_path, [])
+    home = tmp_path / "home"
+    assert p["blockers"] == []                              # no "Linux only", and curl is not Windows' way to uv
+    assert p["launcher"] == str(home / "venv" / "Scripts" / "slopymem-mcp.exe")
+    for where in (tmp_path / "Local" / "uv" / "cache", tmp_path / "Local" / "uv", tmp_path / "Roaming" / "uv" / "python",
+                  Path.home() / ".local" / "bin", home / "src"):
+        assert str(where) in p["writes"], where
+    assert str(Path.home() / ".config" / "uv") not in p["writes"]
+    assert "user PATH" in next(d for d in p["downloads"] if d["what"] == "uv")["note"]
+    assert p["long_paths"] is True and p["schema"] == 1
+
+
+def test_plan_on_windows_takes_uvs_own_folders_when_told(tmp_path, quiet, as_windows, monkeypatch):
+    _no_tools(monkeypatch)
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "cachedir"))
+    (tmp_path / "Roaming" / "uv" / "data").mkdir(parents=True)          # an older uv's data folder: uv stays in it
+    writes = _plan(tmp_path, [])["writes"]
+    assert str(tmp_path / "cachedir") in writes and str(tmp_path / "Roaming" / "uv" / "data" / "python") in writes
+
+
+def test_plan_on_windows_blocks_a_too_long_venv_path_when_long_paths_are_off(tmp_path, quiet, as_windows, monkeypatch):
+    monkeypatch.setattr(platform_ops, "long_paths_enabled", lambda: False)
+    fits, long = Path("/" + "a" * (259 - 160 - 1)), Path("/" + "a" * (259 - 160))
+    def blockers(venv):
+        return install_plan.plan(venv, tmp_path / "home", known=[], cache=None)["blockers"]
+    assert blockers(fits) == []
+    (b,) = blockers(long)
+    assert "LongPathsEnabled" in b and "admin" in b and "SLOPYMEM_HOME" in b
+    monkeypatch.setattr(platform_ops, "long_paths_enabled", lambda: True)
+    p = install_plan.plan(long, tmp_path / "home", known=[], cache=None)
+    assert p["blockers"] == [] and p["long_paths"] is True
+
+
+def test_plan_on_windows_turns_the_update_check_off_with_its_reason(tmp_path, quiet, as_windows):
+    p = _plan(tmp_path, [], update_check=True, auto_update=True)
+    assert p["update_check"]["enabled"] is False
+    assert p["update_check"]["reason"] == "automatic updates on Windows come in a later release"
+    assert "git" not in p["update_check"]["note"]
+    assert p["auto_update"]["enabled"] is False and "later release" in p["auto_update"]["note"]
+
+
+def test_plan_on_windows_blocks_an_arm_machine(tmp_path, quiet, as_windows, monkeypatch):
+    monkeypatch.setattr(install_plan.platform, "machine", lambda: "ARM64")
+    (b,) = _plan(tmp_path, [])["blockers"]
+    assert "ARM64" in b and "x64" in b
+
+
+def test_plan_on_linux_has_no_windows_keys(tmp_path, quiet, as_linux):
+    p = _plan(tmp_path, [])
+    assert "long_paths" not in p and "reason" not in p["update_check"]
+    assert str(tmp_path / "home" / "src") not in p["writes"]
+
+
+@pytest.mark.skipif(not WINDOWS, reason="asks a real Windows uv where its folders are")
+def test_the_windows_folders_are_the_ones_uv_itself_names(monkeypatch):
+    for v in ("UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR"):
+        monkeypatch.delenv(v, raising=False)
+    def uv(*args):
+        return Path(subprocess.run(["uv", *args], capture_output=True, encoding="utf-8", check=True, timeout=60).stdout.strip())
+    assert install_plan._uv_cache() == uv("cache", "dir")
+    assert install_plan._uv_python_dir() == uv("python", "dir")

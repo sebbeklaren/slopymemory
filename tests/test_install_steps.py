@@ -3,7 +3,7 @@ in this file: the one function that asks a server for a size is stubbed."""
 import json
 import pytest
 from slopymemory import install_steps as s
-from portable import task_gap
+from slopymemory import platform_ops
 
 LOCK = '''
 [[package]]
@@ -12,6 +12,7 @@ version = "2.12.0+cpu"
 wheels = [
   { url = "https://download.pytorch.org/whl/cpu/torch-2.12.0%2Bcpu-cp313-cp313-manylinux_2_28_x86_64.whl", size = 200000000 },
   { url = "https://download.pytorch.org/whl/cpu/torch-2.12.0%2Bcpu-cp313-cp313-macosx_11_0_arm64.whl", size = 70000000 },
+  { url = "https://download.pytorch.org/whl/cpu/torch-2.12.0%2Bcpu-cp313-cp313-win_amd64.whl", size = 200000000 },
 ]
 [[package]]
 name = "tomli-w"
@@ -163,7 +164,6 @@ def test_cached_wheels_reads_uvs_cache_layout_and_says_when_it_cannot(tmp_path):
     assert s.cached_wheels(cache, wheels) == {"torch", "tomli-w"}
 
 
-@task_gap("the install steps know only Linux wheel tags until the installer accepts Windows")
 def test_preflight_prints_the_size_before_asking_and_refuses_a_no(tmp_path, monkeypatch, capsys):
     lock = tmp_path / "uv.lock"; lock.write_text(LOCK.replace(", size = 200000000", "").replace(", size = 70000000", ""))
     monkeypatch.setattr(s, "free_bytes", lambda p: 10 * 1024**3)
@@ -178,7 +178,6 @@ def test_preflight_prints_the_size_before_asking_and_refuses_a_no(tmp_path, monk
     assert rc == 0
 
 
-@task_gap("the install steps know only Linux wheel tags until the installer accepts Windows")
 def test_preflight_on_a_fresh_machine_says_nothing_is_cached_yet_not_an_error(tmp_path, monkeypatch, capsys):
     lock = tmp_path / "uv.lock"; lock.write_text(LOCK)
     monkeypatch.setattr(s, "free_bytes", lambda p: 10 * 1024**3)
@@ -187,7 +186,6 @@ def test_preflight_on_a_fresh_machine_says_nothing_is_cached_yet_not_an_error(tm
     assert "about 191 MB for 2 package(s) (nothing in uv's cache yet)" in out and "could not" not in out
 
 
-@task_gap("the install steps know only Linux wheel tags until the installer accepts Windows")
 def test_preflight_gives_both_numbers_when_the_cache_is_readable(tmp_path, monkeypatch, capsys):
     """The cache-subtracted size is a floor (uv refetches a cached wheel it cannot verify), the full size the ceiling."""
     lock = tmp_path / "uv.lock"; lock.write_text(LOCK)
@@ -198,7 +196,6 @@ def test_preflight_gives_both_numbers_when_the_cache_is_readable(tmp_path, monke
     assert "about 0 MB for 1 package(s)" in out and "1 found there" in out and "191 MB without the cache" in out
 
 
-@task_gap("the install steps know only Linux wheel tags until the installer accepts Windows")
 def test_preflight_says_which_sizes_it_could_not_find_out(tmp_path, monkeypatch, capsys):
     lock = tmp_path / "uv.lock"; lock.write_text(LOCK.replace(", size = 200000000", "").replace(", size = 70000000", ""))
     monkeypatch.setattr(s, "free_bytes", lambda p: 10 * 1024**3)
@@ -459,3 +456,12 @@ def test_install_steps_imports_on_a_bare_interpreter():
             "import slopymemory.install_steps as m; print(m.preflight.__name__)")
     r = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, cwd=root)
     assert r.returncode == 0 and r.stdout.strip() == "preflight", r.stderr
+
+
+def test_preflight_on_windows_arm_stops_before_any_download_and_says_why(tmp_path, monkeypatch, capsys):
+    lock = tmp_path / "uv.lock"; lock.write_text(LOCK)
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", True)
+    monkeypatch.setattr(platform_ops.platform, "machine", lambda: "ARM64")
+    assert s.preflight(tmp_path / "venv", yes=True, lock=lock, cache=tmp_path / "empty-cache") == 1
+    out = capsys.readouterr().out
+    assert "ARM64" in out and "x64" in out and "download:" not in out

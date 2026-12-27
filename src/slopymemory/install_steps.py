@@ -267,11 +267,14 @@ def run_step(step_id: str, text: str, fn: Callable[[], object], already: Callabl
 # --- step 2's preflight: the size, the space, the question — before anything is downloaded -------------------------
 
 def preflight(venv: Path, yes: bool, lock: Path | None = None, cache: Path | None = None) -> int:
-    """Refuse without the system tool the package needs (`ss`), print what `uv sync` will download (from the lock,
+    """Refuse on a processor slopymemory does not run on and without the system tool the package needs (`ss`), print what `uv sync` will download (from the lock,
     minus uv's cache, sizes the lock lacks asked of their server), refuse below 4 GB free, and ask. Exit code: 0 to go
     on, 1 to stop."""
     venv = Path(venv)
     lock = Path(lock) if lock is not None else checkout_lock()
+    if (why := platform_ops.unsupported_machine()):
+        print(why)
+        return 1
     for ok, msg in (check_tools(), check_free_space(venv)):
         print(msg)
         if not ok:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import platform
 import re
 import shlex
 import shutil
@@ -402,6 +403,25 @@ def restrict_to_owner(folder: Path) -> None:
     if done.returncode != 0:
         said = f"{console_text(done.stderr)} {console_text(done.stdout)}".strip()
         raise OSError(f"cannot restrict {folder} to its owner: icacls exited {done.returncode}: {said}")
+
+
+def unsupported_machine() -> str | None:
+    """Why slopymemory cannot be installed on this processor, else None. Windows: x64 only, since there are no ARM64
+    builds of what it installs. Linux: None (whether a wheel fits is uv's to say)."""
+    if not IS_WINDOWS or (machine := platform.machine()).lower() in ("amd64", "x86_64"):
+        return None
+    return f"Windows on {machine or 'an unknown processor'} is not supported: slopymemory installs on x64 Windows only"
+
+
+def long_paths_enabled() -> bool:
+    """Whether Windows lets a program use paths past 259 characters (`LongPathsEnabled` in HKLM), read only. False
+    when the value is missing or cannot be read. Windows only; the caller asks nowhere else."""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\FileSystem") as key:
+            return winreg.QueryValueEx(key, "LongPathsEnabled")[0] == 1
+    except OSError:
+        return False
 
 
 def required_tools() -> tuple[bool, str]:

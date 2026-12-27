@@ -66,6 +66,15 @@ jobs:
       - run: uv python install 3.13
       - run: uv sync --frozen --extra dev --python 3.13
       - run: .venv\Scripts\python -m pytest -q -m "not embed and not pg and not substrate and not linux_only"
+      - name: the install plan on this machine   # the real registry, folders and wheel tags; nothing is downloaded
+        env:
+          SLOPYMEM_PLAN_OFFLINE: "1"
+        run: |
+          $json = .venv\Scripts\python -m slopymemory.install_plan "$env:USERPROFILE\.slopymemory\venv" "$env:USERPROFILE\.slopymemory" 1 "" "" ""
+          if ($LASTEXITCODE) { $json; exit $LASTEXITCODE }
+          $json
+          $plan = $json | ConvertFrom-Json
+          if ($plan.blockers.Count -or $plan.long_paths -isnot [bool] -or $plan.update_check.enabled) { Write-Output "FAIL: not the plan expected of this runner"; exit 1 }
 
   e2e-embedded:
     runs-on: ubuntu-26.04
