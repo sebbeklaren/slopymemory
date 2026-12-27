@@ -296,7 +296,12 @@ for ($i = 0; $i -lt $Rest.Count; $i++) {           # install.sh's spellings, so 
     switch -Regex ($a) {
         '^--plan$' { $opts.Plan = $true } '^--json$' { $opts.Json = $true } '^--yes$' { $opts.Yes = $true }
         '^--no-harness$' { $opts.NoHarness = $true }
-        '^--(postgres|source)=(.*)$' { $opts[(Get-Culture).TextInfo.ToTitleCase($Matches[1])] = $Matches[2] }
+        '^--(postgres|source)=(.*)$' {
+            # pwsh -File reads `--source=C:\x` as `-name:value` and hands over `--source=C` and `\x`, the colon dropped
+            $k = (Get-Culture).TextInfo.ToTitleCase($Matches[1]); $v = $Matches[2]     # before -match below resets $Matches
+            if ($v -notmatch ':' -and $i + 1 -lt $Rest.Count -and [string]$Rest[$i + 1] -match '^[\\/]') { $i++; $v += ':' + [string]$Rest[$i] }
+            $opts[$k] = $v
+        }
         '^--(postgres|source)$' { $i++; $opts[(Get-Culture).TextInfo.ToTitleCase($Matches[1])] = [string]$Rest[$i] }
         default { $bad = $a }
     }

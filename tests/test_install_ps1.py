@@ -128,12 +128,13 @@ def test_the_script_block_forms_need_no_file_and_leave_the_shell_running(shell, 
 @pytest.mark.parametrize("shell", SHELLS)
 @pytest.mark.parametrize("form", ["file", "scriptblock"])
 @pytest.mark.parametrize("spelling", ["space", "equals"])
-def test_install_sh_spellings_of_postgres_and_source_reach_the_script(shell, form, spelling, profile, tmp_path):
+@pytest.mark.parametrize("zip_", ["C:\\a release Å\\x.zip", "https://example.invalid/r/x.zip"])
+def test_install_sh_spellings_of_postgres_and_source_reach_the_script(shell, form, spelling, zip_, profile):
     """`--postgres embedded` / `--postgres=embedded` and `--source <zip>` / `--source=<zip>`, as install.sh takes
     them, as a file and as a script block: the choice is kept (the re-run line repeats it), never replaced by the
     default or bound positionally to another parameter."""
     env, written = profile
-    zip_ = str(tmp_path / "a release Å.zip")
+    # a colon (a drive letter's, a URL's): pwsh -File splits `--source=C:\\…` there into two arguments (measured on CI)
     flags = (["--postgres", "embedded", "--source", zip_] if spelling == "space"
              else ["--postgres=embedded", f"--source={zip_}"])
     if form == "file":
