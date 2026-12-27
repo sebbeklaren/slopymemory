@@ -22,6 +22,19 @@ from pathlib import Path
 IS_WINDOWS = sys.platform == "win32"
 
 
+# PostgreSQL bug #16926 (Windows), said by the install plan, the embedded Postgres and the doctor. Here because the plan
+# runs on a bare interpreter and cannot import `embedded_pg` (psycopg).
+INITDB_NON_ASCII = "PostgreSQL's initdb fails on such a path (PostgreSQL bug #16926)"
+ASCII_HOME = "set SLOPYMEM_HOME to a folder whose path is plain ASCII (e.g. C:\\slopymemory)"
+
+
+def port_lookup_failed(error: OSError) -> str:
+    """What to say when `port_owner` itself failed."""
+    if IS_WINDOWS:
+        return f"could not look up which process holds a port: {error}"
+    return f"ss failed: {error} — install iproute2"
+
+
 def updates_unavailable() -> str | None:
     """Why slopymemory cannot update itself or check for a newer version here, else None. Windows: not built yet."""
     return "automatic updates on Windows come in a later release" if IS_WINDOWS else None

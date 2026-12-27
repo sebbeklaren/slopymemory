@@ -156,3 +156,27 @@ def test_link_command_judges_path_by_the_users_own_not_the_installers():
     user has, or it never says the folder is missing from it."""
     line = next(l for l in SCRIPT.read_text(encoding="ascii").splitlines() if "'link-command'" in l)
     assert "-Env @{ PATH = $keep.PATH }" in line, line
+
+
+def test_the_closing_line_looks_for_the_command_file_not_the_venvs_program():
+    """`slopymem` on PATH is the `.cmd` in the user's bin folder, never `venv\\Scripts\\slopymem.exe`."""
+    text = SCRIPT.read_text(encoding="ascii")
+    assert "if (Test-CommandOnPath $keep.PATH) { Write-Host 'The command is slopymem.' }" in text
+
+
+@needs_shell
+@pytest.mark.skipif(not WINDOWS, reason="a .cmd is a program on PATH on Windows only")
+@pytest.mark.parametrize("shell", SHELLS)
+def test_a_command_file_on_the_users_path_is_recognised(shell, tmp_path):
+    bin_dir = tmp_path / "Åsa bin"
+    bin_dir.mkdir()
+    (bin_dir / "slopymem.cmd").write_text("@echo off\n")
+    q = lambda p: str(p).replace("'", "''")
+    cmd = (f"$ast = [Management.Automation.Language.Parser]::ParseFile('{q(SCRIPT)}', [ref]$null, [ref]$null); "
+           "$f = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] "
+           "-and $n.Name -eq 'Test-CommandOnPath' }, $true); Invoke-Expression $f.Extent.Text; "
+           f"$env:XDG_BIN_HOME = '{q(bin_dir)}'; "
+           f"\"$(Test-CommandOnPath '{q(bin_dir)}') $(Test-CommandOnPath '{q(tmp_path)}')\"")
+    r = subprocess.run([shell, "-NoProfile", "-Command", cmd], stdin=subprocess.DEVNULL, capture_output=True,
+                       encoding="utf-8", errors="replace", timeout=120)
+    assert r.stdout.split() == ["True", "False"], r.stdout + r.stderr

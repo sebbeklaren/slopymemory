@@ -91,6 +91,8 @@ hook. `slopymem doctor` warns; update with `claude update`.
 - **Servers that outlive the session.** The store server and the embedded Postgres may be ended with the session that
   started them. They start again at the next one; Postgres recovers, and committed saves are kept.
 
+**Stopping.** On Windows a store is stopped at once; a save in progress is finished on the next start.
+
 **Long paths.** With `LongPathsEnabled` off (the Windows default), the install stops at its plan when the venv's path is
 longer than 99 characters. Either set `SLOPYMEM_HOME` to a shorter folder before installing
 (`$env:SLOPYMEM_HOME = 'C:\slopymemory'`), or have `LongPathsEnabled = 1` set under
@@ -294,7 +296,7 @@ ls ~/.slopymemory/venv/bin/python; python3 --version; echo ${SLOPYMEM_HOME:-unse
 slopymem list; ls ~/.slopymemory/pg; tail ~/.slopymemory/pg/log; psql -d postgres -Atc "select 1 from pg_available_extensions where name='vector'"
 ```
 
-**Fix:** embedded: read ~/.slopymemory/pg/log, re-run the install if the wheel is missing; to stop it manually (no `slopymem stop` verb for it yet): ~/.slopymemory/venv/lib/python3.13/site-packages/embedded_postgres/pginstall/bin/pg_ctl -D ~/.slopymemory/pg -m fast stop; system: install pgvector / the template; a missing database: `slopymem init` or adopt with `link`. On Windows: PostgreSQL's initdb fails when its own program path holds a letter outside ASCII (PostgreSQL bug #16926), so slopymemory starts its programs by the folder's short (8.3) path; on a volume that keeps no 8.3 names, set SLOPYMEM_HOME to a folder whose path is plain ASCII, such as C:\slopymemory, and run install.ps1 again. The embedded cluster there listens on 127.0.0.1 with the password in the home's pg-password; see "Windows" above
+**Fix:** embedded: read ~/.slopymemory/pg/log, re-run the install if the wheel is missing; to stop it manually (no `slopymem stop` verb for it yet): ~/.slopymemory/venv/lib/python3.13/site-packages/embedded_postgres/pginstall/bin/pg_ctl -D ~/.slopymemory/pg -m fast stop; system: install pgvector / the template; a missing database: `slopymem init` or adopt with `link`. On Windows, for a program path with a letter outside ASCII: PostgreSQL's initdb fails on such a path (PostgreSQL bug #16926), so slopymemory starts its programs by the folder's short (8.3) path; on a volume that keeps no 8.3 names, set SLOPYMEM_HOME to a folder whose path is plain ASCII (e.g. C:\slopymemory), and run install.ps1 again. The embedded cluster there listens on 127.0.0.1 with the password in the home's pg-password; see "Windows" above
 
 ## model
 

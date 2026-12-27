@@ -2,7 +2,6 @@ import contextlib, os, sys, time, threading
 import pytest
 from slopymemory import platform_ops, server
 from slopymemory.store import Store
-from portable import task_gap
 
 
 def test_probe_true_for_any_http_answer_false_when_refused(fake_http_server, free_port):

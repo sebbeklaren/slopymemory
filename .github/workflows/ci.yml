@@ -141,6 +141,23 @@ jobs:
           & $env:VPY scripts\e2e_stdio.py --project "$env:RUNNER_TEMP\proj"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if (-not (Select-String -Quiet -Pattern 'postgres = "embedded"' "$env:SLOPYMEM_HOME\stores\proj\store.toml")) { Write-Output "the store is not on the embedded Postgres"; exit 1 }
+      - name: no path reaches 260 characters (Windows without long paths stops at 259; this runner has them on)
+        # After the session, so the __pycache__ files a run writes are counted. The depth below each folder is what
+        # install_plan.VENV_DEPTH stands for on a machine without long paths.
+        shell: pwsh
+        run: |
+          $roots = [ordered]@{ venv = "$env:SLOPYMEM_HOME\venv"; 'uv cache' = "$(uv cache dir)"; 'model cache' = "$env:USERPROFILE\.cache\huggingface" }
+          $over = @()
+          foreach ($name in $roots.Keys) {
+            $root = (Get-Item -LiteralPath $roots[$name] -Force).FullName
+            $longest = Get-ChildItem -LiteralPath $root -Recurse -Force -ErrorAction Stop |
+              Sort-Object { $_.FullName.Length } -Descending | Select-Object -First 1
+            $n = $longest.FullName.Length
+            Write-Output "${name}: longest path $n characters, $($n - $root.Length) below $root ($($root.Length) characters)"
+            Write-Output "  $($longest.FullName)"
+            if ($n -gt 259) { $over += $name }
+          }
+          if ($over) { Write-Output "FAIL: past 259 characters: $($over -join ', ')"; exit 1 }
       - name: the slopymem.cmd shim and the session hook's program run under this home (a space and an Å)
         # The shim install.ps1's link-command wrote, from cmd.exe and from PowerShell; then the hook entry as it goes
         # into Claude Code's settings.json (exec form), spawned the same way, without a shell.

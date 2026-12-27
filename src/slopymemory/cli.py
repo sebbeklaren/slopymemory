@@ -809,7 +809,9 @@ def cmd_uninstall(a) -> int:
         print(f"  the command link {cl.link(link_bin)}")
     print(f"  {logs} and {reg}")
     if a.data:
-        print(f"  --data: the databases of {len(stores)} store(s) ({names}), then {stores_dir} and {pgdir}")
+        secrets = [str(f) for f in (embedded_pg.port_file(pgdir), embedded_pg.passfile(pgdir)) if f.exists()]   # on TCP only
+        print(f"  --data: the databases of {len(stores)} store(s) ({names}), then {stores_dir} and {pgdir}"
+              + (f", with {' and '.join(secrets)}" if secrets else ""))
     else:
         print(f"  KEPT: {stores_dir} ({len(stores)} store(s): {names}) and {pgdir} — add --data to remove them too")
     if not confirm("remove these?", a.yes):

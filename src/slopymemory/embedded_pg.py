@@ -126,9 +126,8 @@ def non_ascii_reason() -> str | None:
     if not platform_ops.IS_WINDOWS or BIN is None or str(platform_ops.short_path(BIN)).isascii():
         return None
     return (f"the embedded Postgres cannot be set up from {BIN}: that path has a letter outside ASCII and Windows "
-            f"keeps no short (8.3) name for it, and PostgreSQL's initdb fails on such a path (PostgreSQL bug #16926) "
-            f"— set SLOPYMEM_HOME to a folder whose path is plain ASCII (e.g. C:\\slopymemory) and run the install "
-            f"again — see SETUP.md#postgres")
+            f"keeps no short (8.3) name for it, and {platform_ops.INITDB_NON_ASCII} "
+            f"— {platform_ops.ASCII_HOME} and run the install again — see SETUP.md#postgres")
 
 
 def available() -> bool:

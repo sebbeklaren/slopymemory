@@ -225,9 +225,8 @@ def plan(venv: Path, home: Path, *, harness: bool = True, postgres: str | None =
                                     "a letter outside ASCII; it needs an ASCII short form, PostgreSQL bug #16926)")
             else:
                 why = (f"the embedded Postgres cannot be set up under {venv}: the path has a letter outside ASCII and "
-                       "Windows keeps no short (8.3) name for it, and PostgreSQL's initdb fails on such a path "
-                       "(PostgreSQL bug #16926). Set SLOPYMEM_HOME to a folder whose path is plain ASCII "
-                       r"(e.g. C:\slopymemory)")
+                       f"Windows keeps no short (8.3) name for it, and {platform_ops.INITDB_NON_ASCII}: "
+                       f"{platform_ops.ASCII_HOME}")
                 pg["path_check"] = why
                 if postgres == "embedded":
                     blockers.append(why)

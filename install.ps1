@@ -99,6 +99,13 @@ function Get-UvBin {                                # where uv's installer puts 
     Join-Path $env:USERPROFILE '.local\bin'
 }
 
+function Test-CommandOnPath([string]$UserPath) {   # does `slopymem`, on the user's own PATH, find the shim?
+    $bin = if ($env:XDG_BIN_HOME) { $env:XDG_BIN_HOME } else { Join-Path $env:USERPROFILE '.local\bin' }
+    $was = $env:PATH; $env:PATH = $UserPath          # not this script's PATH, which has uv's folder: often the same one
+    try { $on = @(Get-Command slopymem -CommandType Application -ErrorAction SilentlyContinue) } finally { $env:PATH = $was }
+    [bool]($on.Count -and [IO.Path]::GetFullPath($on[0].Path) -eq [IO.Path]::GetFullPath((Join-Path $bin 'slopymem.cmd')))
+}
+
 function Get-Bootstrap([string]$HomeDir, [string]$From) {
     $blockers = @()
     $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
@@ -272,8 +279,7 @@ function Invoke-SlopymemInstall($o) {
         if (-not ($lines -match '^doctor:')) { Stop-Step 'the doctor did not run to its verdict line' "$sm doctor" }
         [void](Invoke-Native $sm @('summary'))
         $fails = @($lines | Where-Object { $_ -match '^FAIL\s' } | ForEach-Object { ($_ -split '\s+')[1] })
-        $on = @(Get-Command slopymem -CommandType Application -ErrorAction SilentlyContinue)
-        if ($on.Count -and $on[0].Path -eq $sm) { Write-Host 'The command is slopymem.' } else { Write-Host "The command is $sm" }
+        if (Test-CommandOnPath $keep.PATH) { Write-Host 'The command is slopymem.' } else { Write-Host "The command is $sm" }
         if ($fails.Count -eq 0) { Write-Host "`nDone. Open any project and ask your agent to set up memory."; return 0 }
         if ($o.NoHarness -and ($fails -join ' ') -eq 'harnesses') {
             Write-Host "`nInstalled. The one FAIL above is expected with -NoHarness (the launcher is registered nowhere yet):"

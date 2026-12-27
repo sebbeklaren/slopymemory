@@ -273,6 +273,8 @@ def test_uninstall_data_removes_the_embedded_postgres_port_and_password_files(tm
     (tmp_home / "pg-port").write_text("8899\n"); (tmp_home / "pg-password").write_text("127.0.0.1:*:*:postgres:x\n")
     code, out = run(["uninstall", "--data", "--yes"], stdin="y\n")
     assert code == 0 and not tmp_home.exists()
+    preview = next(l for l in out.splitlines() if l.startswith("  --data:"))
+    assert str(tmp_home / "pg-port") in preview and str(tmp_home / "pg-password") in preview
 
 
 def test_uninstall_data_with_yes_still_asks_the_third_question(tmp_home, tmp_path, monkeypatch, fake_pg):

@@ -53,6 +53,8 @@ or from a downloaded `install.ps1`:
 powershell -ExecutionPolicy Bypass -File install.ps1 -Yes
 ```
 
+An agent: the install takes several minutes, so run it with a long tool timeout or detached; a re-run resumes.
+
 `-Plan -Json` in either of those two forms changes nothing and prints what would be fetched. Without `-Yes` and with no
 console to ask on, the script stops at the plan and prints the line to re-run. `SETUP.md` ("Windows") has the rest:
 the `slopymem` command and your PATH, what is not there yet, and the known limits.

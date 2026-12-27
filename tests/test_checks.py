@@ -600,3 +600,18 @@ def test_update_check_on_windows_says_updates_come_later(tmp_home, monkeypatch):
     f = checks.by_id("update").run()
     assert f.ok and "automatic updates on Windows come in a later release" in f.detail
     assert "--check on" not in f.detail and "daily update check" not in f.detail
+
+
+@pytest.mark.parametrize("windows, expected", [
+    (False, "ss failed: boom — install iproute2"),                                  # Linux: the text as it was
+    (True, "could not look up which process holds a port: boom")])
+def test_servers_check_words_a_failed_port_lookup_for_its_system(tmp_home, monkeypatch, windows, expected):
+    Store(name="a", dialect="coding", port=8780, database="a_db", postgres="system").save()
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", windows)
+    monkeypatch.setattr(checks.srv, "probe", lambda port: False)
+
+    def boom(port):
+        raise OSError("boom")
+    monkeypatch.setattr(checks.srv, "pid_on_port", boom)
+    f = checks.by_id("servers").run()
+    assert f.ok is False and f.detail == expected

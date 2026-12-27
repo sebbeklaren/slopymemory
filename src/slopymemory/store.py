@@ -152,6 +152,7 @@ def allocate_port(taken: set[int], *, from_top: bool = False) -> int:
 def reserved_ports() -> set[int]:
     """Ports in PORT_RANGE no store may take: the embedded Postgres's, where it listens on TCP (Windows), as recorded
     beside its data dir. Empty on the unix socket, which records none."""
+    # The file is `embedded_pg.port_file(...)`, spelled out here: embedded_pg imports provision, which imports this module.
     try:
         return {int(paths.embedded_pg_dir().with_name("pg-port").read_text(encoding="utf-8").strip())}
     except (OSError, ValueError):

@@ -20,6 +20,9 @@ Restart your stores: `slopymem stop <name>` then `slopymem start <name>` (an aut
 - On Windows, `slopymem doctor` warns when Claude Code is older than 2.1.139, which the session-start hook needs.
 - On Windows, Codex is not registered by the installer (`slopymem doctor` notes it), and `slopymem update` and the
   doctor say that automatic updates come in a later release.
+- On Windows, a store is stopped at once; a save in progress is finished on the next start.
+- Linux too: a few Postgres and doctor messages say more (the reason a started Postgres does not answer; 'exited with
+  code N'; the doctor's postgres fix text; a harness command that cannot start is reported instead of crashing).
 
 ## 0.6.11
 
