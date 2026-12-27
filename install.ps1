@@ -1,7 +1,7 @@
 # slopymemory installer for Windows (x64), no admin. Seven announced steps; a second run repairs what is missing and
-# keeps the stores. It edits no registry key and no PATH: uv's own installer, run only when uv is missing, is told to
-# leave PATH alone (UV_NO_MODIFY_PATH=1, as install.sh does), and uv is called by its full path. Runs on Windows
-# PowerShell 5.1 and PowerShell 7.
+# keeps the stores. It edits no registry key and neither your user nor the machine PATH: uv's own installer, run only
+# when uv is missing, is told to leave PATH alone (UV_NO_MODIFY_PATH=1, as install.sh does); uv's folder then goes on
+# this process's PATH only, for the steps after it. Runs on Windows PowerShell 5.1 and PowerShell 7.
 #
 #   powershell -ExecutionPolicy Bypass -File install.ps1 [-Plan -Json] [-Yes] [-NoHarness] [-Postgres embedded] [-Source <zip>]
 #   irm <this file's raw URL at tag v<version>> | iex                                             (a person, no flags)
@@ -148,7 +148,7 @@ function Invoke-SlopymemInstall($o) {
     $script:Step = 'the flags'; $script:More = 'the first lines of install.ps1 (its flags)'
     $zip = $null
     $keep = @{}
-    foreach ($n in 'UV_PROJECT_ENVIRONMENT') { $keep[$n] = [Environment]::GetEnvironmentVariable($n, 'Process') }
+    foreach ($n in 'PATH', 'UV_PROJECT_ENVIRONMENT') { $keep[$n] = [Environment]::GetEnvironmentVariable($n, 'Process') }
     # The console's code page is left as it is: a console switched to UTF-8 is inherited by Postgres' initdb, which
     # then refuses the ANSI-coded data directory path of a home with a non-ASCII letter (measured on CI).
     try {
@@ -186,6 +186,9 @@ function Invoke-SlopymemInstall($o) {
             if ($r.Code) { Stop-Step "the uv installer failed (exit $($r.Code))" 'its message above; https://docs.astral.sh/uv/' }
             $uvExe = Join-Path $b.uv.lands 'uv.exe'
             if (-not (Test-Path -LiteralPath $uvExe)) { Stop-Step "uv is not at $uvExe after its installer ran" "Get-ChildItem -LiteralPath `"$($b.uv.lands)`"" }
+            # this process's PATH only (its children inherit it; put back at the end): the full plan and the
+            # preflight look uv up on PATH. The user's and the machine's PATH are never touched.
+            $env:PATH = "$($b.uv.lands);$env:PATH"
         }
         $script:More = "$uvExe python find --system 3.13"
         $find = { $r = Invoke-Native $uvExe @('python', 'find', '--system', '3.13') -Capture -Quiet; if ($r.Code -eq 0) { $r.Out.Trim() } }

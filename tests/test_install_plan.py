@@ -376,7 +376,7 @@ def test_the_windows_folders_are_the_ones_uv_itself_names(monkeypatch):
 
 
 def test_plan_on_windows_names_no_registry_either(tmp_path, quiet, as_windows, monkeypatch):
-    """install.ps1 installs uv's Python with UV_PYTHON_INSTALL_REGISTRY=0: no registry entry, nothing to undo."""
+    """install.ps1 installs uv's Python with --no-registry: no registry entry, nothing to undo."""
     _no_tools(monkeypatch)
     monkeypatch.setattr(install_plan, "_has_python313", lambda: False)   # a runner has a uv-managed one
     note = next(d for d in _plan(tmp_path, [])["downloads"] if d["what"] == "python")["note"]
@@ -425,3 +425,15 @@ def test_windows_plan_leaves_a_folder_not_made_yet_to_the_install(tmp_path, quie
     p = install_plan.plan(home / "venv", home, known=[], cache=None, postgres="embedded")
     assert not any("#16926" in b for b in p["blockers"])
     assert p["postgres"]["path_check"].startswith("checked at install")
+
+
+def test_a_uv_on_the_process_path_is_not_planned_as_a_download(tmp_path, quiet, monkeypatch):
+    """install.ps1 installs uv when it is missing, then puts uv's folder first on its own process PATH (never the
+    user's or the machine's): the full plan it runs next must find that uv, not plan it again."""
+    from portable import fake_program
+    folder = tmp_path / "uvbin"
+    folder.mkdir()
+    fake_program(folder, "uv", "exit 0", "exit /b 0")
+    monkeypatch.setenv("PATH", str(folder))
+    p = _plan(tmp_path, [])
+    assert not any(d["what"] == "uv" for d in p["downloads"]), p["downloads"]
