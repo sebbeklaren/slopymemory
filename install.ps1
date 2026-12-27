@@ -37,11 +37,12 @@ function Quote-Arg([string]$s) {                    # one argument for CreatePro
 
 # Every program is started here: arguments quoted one by one (empty ones kept, which 5.1's & drops), stdin and
 # stderr inherited (a question is seen and answered), stdout inherited or read as UTF-8; the exit code returned.
-function Invoke-Native([string]$Exe, $ArgList, [switch]$Capture, [switch]$Quiet, [string]$Dir = '') {
+function Invoke-Native([string]$Exe, $ArgList, [switch]$Capture, [switch]$Quiet, [string]$Dir = '', [hashtable]$Env = @{}) {
     $si = New-Object System.Diagnostics.ProcessStartInfo
     $si.FileName = $Exe
     $si.Arguments = (@($ArgList | Where-Object { $null -ne $_ }) | ForEach-Object { Quote-Arg $_ }) -join ' '
     $si.UseShellExecute = $false
+    foreach ($k in $Env.Keys) { $si.EnvironmentVariables[$k] = $Env[$k] }
     if ($Dir) { $si.WorkingDirectory = $Dir }
     if ($Capture) { $si.RedirectStandardOutput = $true; $si.StandardOutputEncoding = $Utf8 }
     if ($Quiet) { $si.RedirectStandardError = $true }
@@ -133,9 +134,9 @@ function Invoke-SlopymemInstall($o) {
     $ErrorActionPreference = 'Stop'
     $script:Step = 'the flags'
     $keep = @{}
-    foreach ($n in 'PATH', 'PYTHONUTF8', 'UV_PROJECT_ENVIRONMENT', 'UV_PYTHON_INSTALL_REGISTRY') { $keep[$n] = [Environment]::GetEnvironmentVariable($n, 'Process') }
-    $enc = $null
-    try { $enc = [Console]::OutputEncoding; [Console]::OutputEncoding = $Utf8 } catch { }
+    foreach ($n in 'PATH', 'UV_PROJECT_ENVIRONMENT', 'UV_PYTHON_INSTALL_REGISTRY') { $keep[$n] = [Environment]::GetEnvironmentVariable($n, 'Process') }
+    # The console's code page is left as it is: a console switched to UTF-8 is inherited by Postgres' initdb, which
+    # then refuses the ANSI-coded data directory path of a home with a non-ASCII letter (measured on CI).
     try {
         if ($o.Postgres -notin '', 'system', 'embedded') { Write-Host "-Postgres takes system or embedded, not '$($o.Postgres)'"; return 1 }
         if ($o.Json -and -not $o.Plan) { Write-Host '-Json goes with -Plan'; return 1 }
@@ -145,7 +146,10 @@ function Invoke-SlopymemInstall($o) {
         $script:Step = 'the plan'
         $b = Get-Bootstrap $homeDir $from
         if ($o.Plan) {
-            if ($o.Json) { Write-Host (ConvertTo-Json -Compress -Depth 5 ([ordered]@{ schema = 1; bootstrap = $b; then = 'the full plan after the bootstrap' })) }
+            if ($o.Json) {                      # ASCII, a letter past it as \uXXXX: right in any code page
+                $j = ConvertTo-Json -Compress -Depth 5 ([ordered]@{ schema = 1; bootstrap = $b; then = 'the full plan after the bootstrap' })
+                Write-Host ([regex]::Replace($j, '[^\x00-\x7F]', { param($m) '\u{0:x4}' -f [int][char]$m.Value }))
+            }
             else { Show-Bootstrap $b }
             return 0
         }
@@ -205,7 +209,6 @@ function Invoke-SlopymemInstall($o) {
         Write-Host "the code is in $src"
 
         $script:Step = '3/7 the package'; Write-Host "`n== $script:Step (venv at $venv)"
-        $env:PYTHONUTF8 = '1'
         $lead = "import sys; sys.path.insert(0, sys.argv.pop(1) + '/src'); "
         $r = Invoke-Native $py @('-B', '-c', ($lead + "from slopymemory.install_plan import main; sys.exit(main([a if a != '-' else '' for a in sys.argv[1:]]))"),
             $src, $venv, $homeDir, $(if ($o.NoHarness) { '0' } else { '1' }), $(if ($o.Postgres) { $o.Postgres } else { '-' }), 'no', 'no') -Capture -Dir $src
@@ -244,7 +247,7 @@ function Invoke-SlopymemInstall($o) {
         if ($r.Code) { Write-Host "slopymem was not linked (see above); the command is $sm" }
 
         $script:Step = '7/7 doctor'; Write-Host "`n== $script:Step"
-        $r = Invoke-Native $sm @('doctor') -Capture
+        $r = Invoke-Native $sm @('doctor') -Capture -Env @{ PYTHONIOENCODING = 'utf-8' }   # read as UTF-8
         $lines = @($r.Out -split "`r?`n" | Where-Object { $_ -ne '' })
         $lines | ForEach-Object { Write-Host $_ }
         if (-not ($lines -match '^doctor:')) { Stop-Step 'the doctor did not run to its verdict line' "$sm doctor" }
@@ -265,7 +268,6 @@ function Invoke-SlopymemInstall($o) {
         return 1
     } finally {
         foreach ($n in $keep.Keys) { [Environment]::SetEnvironmentVariable($n, $keep[$n], 'Process') }
-        if ($enc) { try { [Console]::OutputEncoding = $enc } catch { } }
     }
 }
 

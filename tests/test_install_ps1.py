@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from portable import WINDOWS
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "install.ps1"
@@ -25,25 +26,38 @@ def test_install_ps1_is_pure_ascii():
     assert not bad, f"install.ps1 has non-ASCII bytes at {bad[:5]}: Windows PowerShell 5.1 would misread them"
 
 
-@pytest.fixture
-def profile(tmp_path):
-    """Every folder the install could write to, empty, under a path with a space and a non-ASCII letter."""
-    base = tmp_path / "Åsa prof"
+def _profile(base):
     dirs = {k: base / k for k in ("home", "local", "roaming", "temp")}
     for d in dirs.values():
         d.mkdir(parents=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("SLOPYMEM_", "UV_", "XDG_"))}
     env.update(HOME=str(dirs["home"]), USERPROFILE=str(dirs["home"]), LOCALAPPDATA=str(dirs["local"]),
                APPDATA=str(dirs["roaming"]), TEMP=str(dirs["temp"]), TMP=str(dirs["temp"]))
+    if not WINDOWS:                # pwsh on a Linux runner: the processor as Windows names it, else a blocker
+        env.setdefault("PROCESSOR_ARCHITECTURE", "AMD64")
 
-    def shells(p, d):              # the shell's own, or a folder that only leads to the shell's own
+    def shells(p, d):              # the shell's own cache, or a folder that only leads to it
         if any(part.lower() in SHELL_OWN for part in p.relative_to(d).parts):
             return True
         return p.is_dir() and all(shells(c, d) for c in p.iterdir()) and any(True for _ in p.iterdir())
 
     def written():
-        return sorted(str(p.relative_to(base)) for d in dirs.values() for p in d.rglob("*") if not shells(p, d))
+        return {str(p.relative_to(base)) for d in dirs.values() for p in d.rglob("*") if not shells(p, d)}
     return env, written
+
+
+@pytest.fixture
+def profile(tmp_path, shell):
+    """Every folder the install could write to, empty, under a path with a space and a non-ASCII letter. What the
+    shell itself writes there with no script (Windows PowerShell 5.1 makes an empty AppData\\Roaming under a
+    profile that lacks one) is measured first in a twin profile and not counted against install.ps1."""
+    twin_env, twin_written = _profile(tmp_path / "twin" / "Åsa prof")
+    subprocess.run([shell, "-NoProfile", "-Command",
+                    "Get-Command python, uv -CommandType Application -ErrorAction SilentlyContinue | Out-Null; exit 0"],
+                   stdin=subprocess.DEVNULL, capture_output=True, env=twin_env, timeout=120)
+    the_shells = twin_written()
+    env, written = _profile(tmp_path / "Åsa prof")
+    return env, lambda: sorted(written() - the_shells)
 
 
 def _run(shell, env, *args, timeout=120):
@@ -59,6 +73,9 @@ def test_plan_downloads_and_writes_nothing(shell, flags, profile):
     env, written = profile
     r = _run(shell, env, *flags)
     assert r.returncode == 0, r.stdout + r.stderr
+    # ASCII whatever the console's code page: the home's non-ASCII letter comes as \\u escapes (install.ps1 never
+    # switches the console to UTF-8, which Postgres' initdb inherits and then refuses an ANSI path in)
+    assert r.stdout.isascii(), r.stdout
     plan = json.loads(r.stdout)
     assert plan["schema"] == 1
     assert plan["then"] == "the full plan after the bootstrap"
