@@ -23,7 +23,7 @@ shared with the rest of your system. The checkout can be deleted once it's done.
 
 Postgres: if your machine already has one with pgvector available, the installer offers to use it
 (a one-time superuser step sets up a template database); otherwise it sets up its own embedded
-PostgreSQL under `~/.slopymemory/pg`, about 15 MB, reachable only from your account (on Windows: see below). Either way each
+PostgreSQL under `~/.slopymemory/pg`, about 15 MB, reachable only from your account (on Windows: see SETUP.md, "Windows"). Either way each
 store gets its own database. `SETUP.md#postgres` covers both paths in full, including the exact
 superuser commands.
 

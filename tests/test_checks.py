@@ -579,3 +579,13 @@ def test_update_check_prints_last_only_when_outcome_from_and_to_are_strings(tmp_
         updates.write_result(bad)
         f = checks.by_id("update").run()
         assert "last:" not in f.detail and "?" not in f.detail, f.detail
+
+
+def test_update_check_on_windows_says_updates_come_later(tmp_home, monkeypatch):
+    from slopymemory import platform_ops, updates
+    tmp_home.mkdir(parents=True, exist_ok=True)
+    updates.write_install(Path("/nonexistent"), [], False, "")
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", True)
+    f = checks.by_id("update").run()
+    assert f.ok and "automatic updates on Windows come in a later release" in f.detail
+    assert "--check on" not in f.detail and "daily update check" not in f.detail

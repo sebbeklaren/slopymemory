@@ -426,3 +426,16 @@ def test_auto_run_retries_a_failed_or_blocked_release_only_once_it_is_due(auto, 
         assert updates.read_result()["outcome"] == "ok" and _head(work) != before
     else:
         assert updates.read_result() == last and _head(work) == before and calls == []
+
+
+@pytest.mark.parametrize("argv", [["update"], ["update", "--check", "on"], ["update", "--auto-update", "on"]])
+def test_update_on_windows_says_it_comes_later_and_runs_no_git(installed, monkeypatch, capsys, argv):
+    from slopymemory import platform_ops
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", True)
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: pytest.fail("ran a program"))
+    before = updates.install_file().read_bytes()
+    assert cli.main(argv) != 0
+    said = capsys.readouterr()
+    assert "automatic updates on Windows come in a later release" in said.out + said.err
+    assert "install.sh" not in said.out + said.err
+    assert installed[2] == [] and updates.install_file().read_bytes() == before

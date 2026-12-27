@@ -31,4 +31,5 @@ HARNESS = Harness(
     unregister_cmd=lambda name: [platform_ops.on_path("codex"), "mcp", "remove", name],
     config_hint="~/.codex/config.toml ($CODEX_HOME/config.toml when set) → [mcp_servers.slopymemory] command = \"<launcher>\" (shared by the CLI, the IDE extension and ChatGPT Desktop's Codex mode)",
     instructions_file=lambda: home() / "AGENTS.md",
+    unsupported=platform_ops.codex_unavailable,
 )

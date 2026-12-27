@@ -145,6 +145,15 @@ class Harness:
     session_hook: Callable[[], Path] | None = None
     # (warn, text) about the installed harness's version, or None: said at the hook step and by the doctor
     version_note: Callable[[], tuple[bool, str] | None] | None = None
+    # Why this harness is not supported on this system, or None: the installer then does not register it, and the
+    # doctor notes it instead of failing. An entry the user made by hand is treated as any other.
+    unsupported: Callable[[], str | None] | None = None
+
+
+def not_offered(h: "Harness", launcher: str) -> str | None:
+    """The one line said instead of registering `h`, or None when it is registered as usual."""
+    why = h.unsupported() if h.unsupported is not None else None
+    return f"{why}; not registered" if why and not h.registered(launcher) else None
 
 
 def launcher_path() -> str:
@@ -234,6 +243,9 @@ def status() -> "Finding":
     rows, bad, warn = list(config_warnings()), False, False
     lp = launcher_path()
     for h in detected():
+        if line := not_offered(h, lp):
+            rows.append(f"{h.name}: {line}")
+            continue
         ok = h.registered(lp)
         bad |= not ok
         rows.append(f"{h.name}: {'registered' if ok else 'NOT registered'}")
@@ -487,6 +499,9 @@ def register_detected(yes: bool, print_summary: bool = True, existing_only: bool
     rc = 0
     changed = False
     for h in found:
+        if line := not_offered(h, lp):
+            print(f"{h.name}: {line}")
+            continue
         step_rc, step_changed = _register_one(h, lp, yes, confirm, existing_only)
         rc |= step_rc; changed |= step_changed
     if changed and print_summary:

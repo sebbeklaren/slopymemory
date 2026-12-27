@@ -51,7 +51,9 @@ names and is never answered by `--yes`. `--yes` without `--data` is refused: the
 
 **Supported:** Claude Code (2.1.139 or later) on Windows 10/11 x64, with Windows PowerShell 5.1 or PowerShell 7. No
 admin rights and no Git. Everything lands under `%USERPROFILE%\.slopymemory` (or `SLOPYMEM_HOME`), except the
-`slopymem.cmd` command file, the model in the shared Hugging Face cache, and uv and Python 3.13 when they were missing.
+`slopymem.cmd` command file, the edits to your harness's own config (the MCP registration, the session-start hook and
+the offer line), the model in the shared Hugging Face cache, uv's package cache, and uv and Python 3.13 when they were
+missing.
 
 In PowerShell (the README's "Windows" section has these lines with the URL filled in):
 
@@ -76,8 +78,10 @@ hook. `slopymem doctor` warns; update with `claude update`.
 
 **Not yet:**
 
-- **Codex on Windows.** The installer registers every harness it finds, Codex included, but that has not been tested.
-- **Automatic updates**, the daily version check and `slopymem update`. To move to a newer release: close your harness
+- **Codex on Windows** comes in a later release. The installer does not register it, and `slopymem doctor` notes it
+  without failing.
+- **Automatic updates**, the daily version check and `slopymem update`, which answers that they come in a later
+  release. To move to a newer release: close your harness
   sessions, `slopymem stop <name>` each store, and run that release's `install.ps1`. A second run keeps the stores. This has not been tried from one release to
   the next.
 - **A finished uninstall.** `slopymem uninstall` is not finished for Windows and has not been tried on a real install. It leaves the code folder

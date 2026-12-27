@@ -963,3 +963,51 @@ def test_doctor_prints_a_warning_as_warn_and_still_passes(monkeypatch, capsys):
     assert checks.run_all() == 0
     out = capsys.readouterr().out
     assert out.startswith("WARN x") and "doctor: all checks passed" in out
+
+
+# --- Codex on Windows: not supported yet ------------------------------------------------------------------------------
+
+CODEX_LATER = "Codex on Windows comes in a later release; not registered"
+
+
+@pytest.fixture
+def lone_codex(tmp_path, tmp_home, monkeypatch):
+    """The real Codex entry, detected and unregistered; `ran` collects what would be run."""
+    from slopymemory import harness_memory as hm
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    monkeypatch.setattr(codex.HARNESS, "detect", lambda: True)
+    monkeypatch.setattr(harnesses, "KNOWN", [codex.HARNESS])
+    monkeypatch.setattr(hm, "status", lambda: {})
+    ran = []
+    monkeypatch.setattr(harnesses.subprocess, "run", lambda cmd, **kw: ran.append(list(cmd)))
+    return ran
+
+
+def test_register_detected_skips_codex_on_windows_with_one_line(lone_codex, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", True)
+    assert harnesses.register_detected(yes=True) == 0
+    assert capsys.readouterr().out == f"Codex: {CODEX_LATER}\n"
+    assert lone_codex == [] and not (tmp_path / "codex" / "AGENTS.md").exists()
+
+
+def test_the_doctor_notes_and_does_not_fail_an_unregistered_codex_on_windows(lone_codex, monkeypatch):
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", True)
+    finding = harnesses.status()
+    assert finding.ok and not finding.warn
+    assert f"Codex: {CODEX_LATER}" in finding.detail and "NOT registered" not in finding.detail
+
+
+def test_codex_on_linux_is_registered_and_checked_as_before(lone_codex, monkeypatch, capsys):
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", False)
+    finding = harnesses.status()
+    assert not finding.ok and "Codex: NOT registered" in finding.detail
+    assert harnesses.register_detected(yes=True, print_summary=False) == 0
+    assert [c[1:3] for c in lone_codex] == [["mcp", "add"]]
+    assert CODEX_LATER not in capsys.readouterr().out
+
+
+def test_the_install_plan_runs_nothing_for_codex_on_windows(lone_codex, monkeypatch):
+    from slopymemory import install_plan
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", True)
+    assert install_plan._harness_changes(codex.HARNESS, "/x/slopymem-mcp") == [CODEX_LATER]

@@ -18,6 +18,8 @@ Restart your stores: `slopymem stop <name>` then `slopymem start <name>` (an aut
 - Linux too: a file with Windows (CRLF) line endings keeps them when slopymemory adds to or rewrites it, so
   `slopymem harness-memory off` then `on` gives such a file back byte for byte.
 - On Windows, `slopymem doctor` warns when Claude Code is older than 2.1.139, which the session-start hook needs.
+- On Windows, Codex is not registered by the installer (`slopymem doctor` notes it), and `slopymem update` and the
+  doctor say that automatic updates come in a later release.
 
 ## 0.6.11
 

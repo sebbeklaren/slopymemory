@@ -368,6 +368,8 @@ def _update() -> Finding:
     from . import updates
     info, cache = updates.read_install(), updates.read_cache()
     v = updates.installed()
+    if why := platform_ops.updates_unavailable():
+        return Finding(True, f"slopymemory {v}; {why}")
     state = updates.install_state()
     if state == "missing":
         return Finding(True, f"slopymemory {v}; no install record (installed before 0.4) — update by hand, see SETUP.md#update")

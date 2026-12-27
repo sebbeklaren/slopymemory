@@ -22,7 +22,6 @@ from . import harnesses as hs
 SCHEMA = 1
 # Windows without long paths stops at 259 characters; the longest file a venv holds (torch) lies this far below it.
 MAX_PATH, VENV_DEPTH = 259, 160
-WINDOWS_NO_UPDATES = "automatic updates on Windows come in a later release"
 
 
 def _version() -> str:
@@ -107,6 +106,8 @@ def _packages(lock: Path, cache) -> dict:
 
 def _harness_changes(h, launcher: str) -> list[str]:
     """What `register --detected --yes` does to this harness, step for step (harnesses._register_one)."""
+    if line := hs.not_offered(h, launcher):
+        return [line]
     changes = []
     name = h.registered_as(launcher) if h.registered_as is not None else None
     if h.registered(launcher):
@@ -236,9 +237,9 @@ def plan(venv: Path, home: Path, *, harness: bool = True, postgres: str | None =
     updating = {"enabled": _recorded_auto(home) if auto_update is None else auto_update,
                 "note": "after a session ends: newest release tag, stores backed up first, nothing new "
                         "added to other programs. Off: --no-auto-update"}
-    if windows:
-        checks = {"enabled": False, "note": WINDOWS_NO_UPDATES, "reason": WINDOWS_NO_UPDATES}
-        updating = {"enabled": False, "note": WINDOWS_NO_UPDATES}
+    if why := platform_ops.updates_unavailable():
+        checks = {"enabled": False, "note": why, "reason": why}
+        updating = {"enabled": False, "note": why}
     launcher = str(platform_ops.venv_program(venv, "slopymem-mcp"))
     found = [h for h in (hs.KNOWN if known is None else known) if h.detect()] if harness else []
     out = {"schema": SCHEMA, "version": _version(), "home": str(home), "venv": str(venv),

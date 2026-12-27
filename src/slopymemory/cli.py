@@ -326,6 +326,9 @@ def _clone_to_update(info: dict) -> Path:
 def cmd_update(a) -> int:
     if a.auto_run:
         return cmd_auto_run(a)
+    # turning something off and reading the notes stay possible; nothing that would fetch or promise an update
+    if not a.notes and "off" not in (a.check, a.auto_update) and (why := platform_ops.updates_unavailable()):
+        return fail(why)
     if a.check or a.auto_update:
         try:
             (updates.set_check if a.check else updates.set_auto)((a.check or a.auto_update) == "on")

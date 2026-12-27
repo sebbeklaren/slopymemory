@@ -22,6 +22,16 @@ from pathlib import Path
 IS_WINDOWS = sys.platform == "win32"
 
 
+def updates_unavailable() -> str | None:
+    """Why slopymemory cannot update itself or check for a newer version here, else None. Windows: not built yet."""
+    return "automatic updates on Windows come in a later release" if IS_WINDOWS else None
+
+
+def codex_unavailable() -> str | None:
+    """Why Codex is not registered here, else None. Windows: not supported yet."""
+    return "Codex on Windows comes in a later release" if IS_WINDOWS else None
+
+
 @contextlib.contextmanager
 def locked(path: Path, *, shared: bool = False, blocking: bool = True, mode: int = 0o666):
     """Hold a lock on the file for the `with` block: yields True when held; with `blocking=False`, yields False
