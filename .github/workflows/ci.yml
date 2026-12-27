@@ -6,9 +6,10 @@
 #   e2e-embedded  the stranger's path, verbatim: ./install.sh on a bare runner (embedded Postgres, no harness), then a
 #                 real session through the launcher over stdio — memory_init, twelve saves, a retrieve that must bring
 #                 the TEXT back — then the doctor
-#   e2e-windows   the same session on Windows from the checkout's venv (no installer yet), its home under a path with
-#                 a space and a non-ASCII letter; then the store and its Postgres are stopped and started, and a new
-#                 session's retrieve must bring the text back
+#   e2e-windows   install.ps1 -Yes on Windows PowerShell 5.1 from an archive of this commit, its home under a path with
+#                 a space and a non-ASCII letter; the same session; the store and its Postgres stopped and started, and
+#                 a new session's retrieve must bring the text back; then install.ps1 again on PowerShell 7 over the
+#                 install, and the retrieve once more
 # The runner image is pinned rather than ubuntu-latest, so a new image arrives as an edit here that CI proves first.
 name: ci
 on: [push, pull_request]
@@ -106,7 +107,8 @@ jobs:
     timeout-minutes: 30
     env:
       SLOPYMEM_HOME: C:\Users\runneradmin\slopy test\Åsa
-      SLOPYMEM_PYTHON: ${{ github.workspace }}\.venv\Scripts\python.exe   # no install yet: the servers run from the checkout's venv
+      VPY: C:\Users\runneradmin\slopy test\Åsa\venv\Scripts\python.exe     # the installed venv's
+      VSM: C:\Users\runneradmin\slopy test\Åsa\venv\Scripts\slopymem.exe
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.2.0
@@ -116,13 +118,27 @@ jobs:
         with:
           path: ~/.cache/huggingface
           key: hf-model-windows-${{ hashFiles('src/agent_memory/config.py') }}
-      - run: uv python install 3.13
-      - run: uv sync --frozen --no-dev --python 3.13
-      - run: .venv\Scripts\slopymem install-model --yes      # the installer's step 4 (no install.ps1 yet)
+      - name: an archive of this commit, laid out as GitHub's tag archive is
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path pyproject.toml -Pattern '^version = "(.+)"$').Matches[0].Groups[1].Value
+          git archive --format=zip "--prefix=slopymemory-$v/" -o "$env:RUNNER_TEMP\src.zip" HEAD
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: the plan, on Windows PowerShell 5.1 (agent-style, no console)
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Plan -Json -Source "$env:RUNNER_TEMP\src.zip"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: install.ps1 -Yes on Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Yes -NoHarness -Postgres embedded -Source "$env:RUNNER_TEMP\src.zip"
+          Write-Output "install.ps1 exit: $LASTEXITCODE"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: a session through the launcher over stdio
         run: |
           New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\proj" | Out-Null
-          .venv\Scripts\python scripts\e2e_stdio.py --project "$env:RUNNER_TEMP\proj"
+          & $env:VPY scripts\e2e_stdio.py --project "$env:RUNNER_TEMP\proj"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if (-not (Select-String -Quiet -Pattern 'postgres = "embedded"' "$env:SLOPYMEM_HOME\stores\proj\store.toml")) { Write-Output "the store is not on the embedded Postgres"; exit 1 }
       - name: the home, the password and the data are the user's alone (by SID), here and outside the profile
@@ -143,7 +159,7 @@ jobs:
           $before = @(Sids $plain); Write-Output "before ${plain}: $($before -join '; ')"
           if (-not ($before -match '^S-1-5-11 ')) { Write-Output "FAIL: the plain folder lets no Authenticated Users in: the outside check proves nothing"; exit 1 }
           $env:SLOPYMEM_HOME = "C:\slopy outside Ö"
-          .venv\Scripts\python -c "from slopymemory import paths; from slopymemory.embedded_pg import EmbeddedPostgres as E; e = E(paths.embedded_pg_dir()); e.ensure_running(); print('outside cluster answers:', e.is_running()); print('outside cluster stopped:', e.stop())"
+          & $env:VPY -c "from slopymemory import paths; from slopymemory.embedded_pg import EmbeddedPostgres as E; e = E(paths.embedded_pg_dir()); e.ensure_running(); print('outside cluster answers:', e.is_running()); print('outside cluster stopped:', e.stop())"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Assert-OwnerOnly $env:SLOPYMEM_HOME
           Write-Output "owner-only by SID: no S-1-1-0, S-1-5-11 or S-1-5-32-545, and nothing inherited, on both homes"
@@ -152,20 +168,31 @@ jobs:
         # later in the plan), so both are started here from this shell first: then `stop` and the clean pg_ctl stop
         # are exercised for real, and must say so.
         run: |
-          .venv\Scripts\slopymem start proj
+          & $env:VSM start proj
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $out = .venv\Scripts\slopymem stop proj; $out
+          $out = & $env:VSM stop proj; $out
           if ($LASTEXITCODE -or "$out" -ne "proj: stopped") { exit 1 }
-          $out = .venv\Scripts\python -c "from slopymemory import paths; from slopymemory.embedded_pg import EmbeddedPostgres as E; print('embedded Postgres stopped:', E(paths.embedded_pg_dir()).stop())"; $out
+          $out = & $env:VPY -c "from slopymemory import paths; from slopymemory.embedded_pg import EmbeddedPostgres as E; print('embedded Postgres stopped:', E(paths.embedded_pg_dir()).stop())"; $out
           if ($LASTEXITCODE -or "$out" -ne "embedded Postgres stopped: True") { exit 1 }
-          .venv\Scripts\slopymem start proj
+          & $env:VSM start proj
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          .venv\Scripts\python scripts\e2e_stdio.py --project "$env:RUNNER_TEMP\proj" --retrieve-only
+          & $env:VPY scripts\e2e_stdio.py --project "$env:RUNNER_TEMP\proj" --retrieve-only
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Select-String -Pattern "shut down|not properly|redo" "$env:SLOPYMEM_HOME\pg\log" | ForEach-Object { $_.Line }
+      - name: install.ps1 again, on PowerShell 7, over the install; the store and its saves stay
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Yes -NoHarness -Postgres embedded -Source "$env:RUNNER_TEMP\src.zip"
+          Write-Output "second install.ps1 exit: $LASTEXITCODE"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (Test-Path -LiteralPath "$env:SLOPYMEM_HOME\src.old") { Write-Output "FAIL: the old code was left beside the new"; exit 1 }
+          & $env:VSM start proj
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $env:VPY scripts\e2e_stdio.py --project "$env:RUNNER_TEMP\proj" --retrieve-only
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: the password is in no log
         run: |
-          .venv\Scripts\python -c "import os, sys; from pathlib import Path; h = Path(os.environ['SLOPYMEM_HOME']); pw = (h / 'pg-password').read_text().strip().rsplit(':', 1)[1]; hits = [str(f) for f in h.rglob('*') if f.is_file() and f.name != 'pg-password' and (f.suffix in ('.log', '.jsonl') or f.name == 'log') and pw in f.read_text(errors='replace')]; print('files holding the password:', hits or 'none'); sys.exit(1 if hits else 0)"
+          & $env:VPY -c "import os, sys; from pathlib import Path; h = Path(os.environ['SLOPYMEM_HOME']); pw = (h / 'pg-password').read_text().strip().rsplit(':', 1)[1]; hits = [str(f) for f in h.rglob('*') if f.is_file() and f.name != 'pg-password' and (f.suffix in ('.log', '.jsonl') or f.name == 'log') and pw in f.read_text(errors='replace')]; print('files holding the password:', hits or 'none'); sys.exit(1 if hits else 0)"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: the logs, on failure
         if: failure()

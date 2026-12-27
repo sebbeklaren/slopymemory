@@ -179,8 +179,7 @@ def plan(venv: Path, home: Path, *, harness: bool = True, postgres: str | None =
                           "note": "the official installer from astral.sh" + ("; it adds its folder to your user PATH" if windows else "")})
         writes += [str(_bin_dir()), str(_uv_config_dir())]
     if not _has_python313():
-        downloads.append({"what": "python", "bytes": None, "note": "Python 3.13 through uv (about 30 MB)" + (
-            r"; uv registers it in the Windows registry, under HKCU\Software\Python" if windows else "")})
+        downloads.append({"what": "python", "bytes": None, "note": "Python 3.13 through uv (about 30 MB)"})   # install.ps1: no registry entry
         writes += [str(_uv_python_dir()), str(_bin_dir())]
     downloads.append(_packages(lock, cache))
     writes.append(str(cache or _uv_cache()))
