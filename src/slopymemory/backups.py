@@ -48,7 +48,7 @@ def _binary(store: Store) -> str:
         from . import embedded_pg           # here: embedded_pg imports provision, which imports store
         if embedded_pg.BIN is None:
             raise BackupFailed("the embedded Postgres binaries are not installed")
-        return str(Path(embedded_pg.BIN) / platform_ops.exe("pg_dump"))
+        return embedded_pg.program("pg_dump")          # by its folder's short path on Windows, as every Postgres program
     # pg_dump refuses a server newer than itself, and PATH's is the distro wrapper's default major: the highest installed wins
     root = Path(os.environ.get("SLOPYMEM_PG_ROOT") or PG_ROOT)     # the env names another tree for tests: launcher subprocesses cannot be patched
     majors = sorted((int(d.name) for d in root.glob("*") if d.name.isdigit() and (d / "bin" / platform_ops.exe("pg_dump")).exists()),

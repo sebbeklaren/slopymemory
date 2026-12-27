@@ -147,6 +147,19 @@ def _recorded_auto(home: Path) -> bool:
     return v if isinstance(v, bool) else True
 
 
+def _pg_path_ok(venv: Path) -> bool | None:
+    """Windows: can the embedded Postgres's initdb run from this venv (an ASCII path, or an ASCII short one; PostgreSQL
+    bug #16926)? None when that is only known at install: Windows names short paths only for folders that exist."""
+    if str(venv).isascii():
+        return True
+    have = venv
+    while not have.exists() and have.parent != have:
+        have = have.parent
+    if not str(platform_ops.short_path(have)).isascii():
+        return False
+    return True if str(venv.relative_to(have)).isascii() else None
+
+
 def plan(venv: Path, home: Path, *, harness: bool = True, postgres: str | None = None, update_check: bool = True,
          auto_update: bool | None = None, known=None, lock: Path | None = None, cache="auto") -> dict:
     from agent_memory.config import settings          # standard library only: the pinned model revisions
@@ -205,6 +218,18 @@ def plan(venv: Path, home: Path, *, harness: bool = True, postgres: str | None =
                    "the system Postgres gets one database per store, and a scratch database to verify it")}
     if windows:                                     # the installer's own copy of the code
         writes.append(str(home / "src"))
+        if postgres != "system" and (ok := _pg_path_ok(venv)) is not True:
+            if ok is None:
+                pg["path_check"] = (f"checked at install: whether the embedded Postgres can run from {venv} (its path has "
+                                    "a letter outside ASCII; it needs an ASCII short form, PostgreSQL bug #16926)")
+            else:
+                why = (f"the embedded Postgres cannot be set up under {venv}: the path has a letter outside ASCII and "
+                       "Windows keeps no short (8.3) name for it, and PostgreSQL's initdb fails on such a path "
+                       "(PostgreSQL bug #16926). Set SLOPYMEM_HOME to a folder whose path is plain ASCII "
+                       r"(e.g. C:\slopymemory)")
+                pg["path_check"] = why
+                if postgres == "embedded":
+                    blockers.append(why)
     checks = {"enabled": update_check,
               "note": "once a day, `git ls-remote` against the remote of the clone it was installed from; "
                       "nothing about you is sent. Off: --no-update-check"}

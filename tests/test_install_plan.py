@@ -387,3 +387,40 @@ def test_plan_on_linux_names_no_registry(tmp_path, quiet, as_linux, monkeypatch)
     monkeypatch.setattr(install_plan, "_has_python313", lambda: False)   # a runner has a uv-managed one
     note = next(d for d in _plan(tmp_path, [])["downloads"] if d["what"] == "python")["note"]
     assert note == "Python 3.13 through uv (about 30 MB)"
+
+
+def _non_ascii_home(tmp_path, exists=True):
+    home = tmp_path / "Åsa" / "home"
+    if exists:
+        (home / "venv").mkdir(parents=True)
+    return home
+
+
+def test_windows_plan_blocks_the_embedded_postgres_under_a_path_with_no_ascii_short_form(tmp_path, quiet, as_windows, monkeypatch):
+    """PostgreSQL bug #16926: initdb fails when its programs' path is not ASCII; the short (8.3) path is how the
+    install gets round it, and where that is not ASCII either the plan says so before anything is downloaded."""
+    _no_tools(monkeypatch)
+    monkeypatch.setattr(platform_ops, "short_path", lambda p: Path(p))          # 8.3 names off on that volume
+    home = _non_ascii_home(tmp_path)
+    p = install_plan.plan(home / "venv", home, known=[], cache=None, postgres="embedded")
+    assert any("SLOPYMEM_HOME" in b and "ASCII" in b and "#16926" in b for b in p["blockers"]), p["blockers"]
+    p = install_plan.plan(home / "venv", home, known=[], cache=None)            # not chosen yet: said, not a blocker
+    assert not any("#16926" in b for b in p["blockers"]) and "#16926" in p["postgres"]["path_check"]
+
+
+def test_windows_plan_takes_an_ascii_short_path_as_fine(tmp_path, quiet, as_windows, monkeypatch):
+    _no_tools(monkeypatch)
+    home = _non_ascii_home(tmp_path)
+    monkeypatch.setattr(platform_ops, "short_path", lambda p: Path(str(p).replace("Åsa", "ASA~1")))
+    p = install_plan.plan(home / "venv", home, known=[], cache=None, postgres="embedded")
+    assert not any("#16926" in b for b in p["blockers"]) and "path_check" not in p["postgres"]
+
+
+def test_windows_plan_leaves_a_folder_not_made_yet_to_the_install(tmp_path, quiet, as_windows, monkeypatch):
+    """Windows names a short path only for what exists: a non-ASCII folder the install will make is checked then."""
+    _no_tools(monkeypatch)
+    home = _non_ascii_home(tmp_path, exists=False)
+    monkeypatch.setattr(platform_ops, "short_path", lambda p: Path(str(p).replace("Åsa", "ASA~1")))
+    p = install_plan.plan(home / "venv", home, known=[], cache=None, postgres="embedded")
+    assert not any("#16926" in b for b in p["blockers"])
+    assert p["postgres"]["path_check"].startswith("checked at install")

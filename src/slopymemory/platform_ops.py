@@ -405,6 +405,23 @@ def restrict_to_owner(folder: Path) -> None:
         raise OSError(f"cannot restrict {folder} to its owner: icacls exited {done.returncode}: {said}")
 
 
+def short_path(p: Path) -> Path:
+    """On Windows, the short (8.3) form of an existing path (GetShortPathNameW), which is ASCII where the volume
+    keeps 8.3 names; the path itself when Windows has none to give (a missing path, 8.3 names off). Elsewhere the
+    path itself."""
+    if not IS_WINDOWS:
+        return Path(p)
+    import ctypes
+    from ctypes import wintypes
+    f = ctypes.WinDLL("kernel32", use_last_error=True).GetShortPathNameW
+    f.argtypes, f.restype = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD], wintypes.DWORD
+    n = f(str(p), None, 0)
+    if n == 0:
+        return Path(p)
+    buf = ctypes.create_unicode_buffer(n)
+    return Path(buf.value) if f(str(p), buf, n) else Path(p)
+
+
 def unsupported_machine() -> str | None:
     """Why slopymemory cannot be installed on this processor, else None. Windows: x64 only, since there are no ARM64
     builds of what it installs. Linux: None (whether a wheel fits is uv's to say)."""

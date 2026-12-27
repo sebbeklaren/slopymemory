@@ -486,3 +486,55 @@ def test_a_home_that_cannot_be_restricted_refuses_the_cluster_naming_why(tmp_hom
         embedded_pg.EmbeddedPostgres(tmp_home / "pg")._initdb()
     assert "Access is denied." in str(e.value) and "SETUP.md#postgres" in str(e.value)
     assert not (tmp_home / "pg-password").exists()
+
+
+@pytest.fixture
+def short_bin(monkeypatch, tmp_path):
+    """Windows' view of a wheel installed under a non-ASCII profile: the programs' folder has an ASCII short (8.3)
+    path, which every Postgres program must be started by (PostgreSQL bug #16926: initdb puts its own install
+    path into a COPY the UTF-8 database refuses when that path is not ASCII)."""
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", True)
+    long = tmp_path / "Åsa" / "bin"
+    long.mkdir(parents=True)
+    for t in (*embedded_pg._TOOLS, "pg_dump"):
+        (long / platform_ops.exe(t)).write_text("")
+    monkeypatch.setattr(embedded_pg, "BIN", long)
+    monkeypatch.setattr(embedded_pg, "_vector_control", lambda: long)          # exists: the wheel is complete
+    short = Path("C:/SLOPYT~1/ASA~1/bin")
+    monkeypatch.setattr(platform_ops, "short_path", lambda p: short if Path(p) == long else Path(p))
+    return long, short
+
+
+def test_every_postgres_program_is_started_by_the_short_path_of_its_folder(tmp_home, tcp, short_bin, monkeypatch):
+    long, short = short_bin
+    ran = []
+
+    def run(args, **kw):
+        ran.append(args[0])
+        return subprocess.CompletedProcess(args, 3, b"", b"")                    # pg_ctl status: not running
+    monkeypatch.setattr(embedded_pg.subprocess, "run", run)
+    monkeypatch.setattr(platform_ops, "restrict_to_owner", lambda folder: None)
+    epg = embedded_pg.EmbeddedPostgres(tmp_home / "pg")
+    with pytest.raises(provision.InitRefused):
+        epg._initdb()                                    # rc 3 is a failure for initdb: the call is what is checked
+    assert epg._process_exists() is False
+    with pytest.raises(provision.InitRefused):
+        epg._run("pg_ctl", ["start"], timeout=5)
+    epg.describe()
+    from slopymemory import backups
+    st = type("S", (), {"postgres": "embedded"})()
+    ran.append(backups._binary(st))
+    assert ran and all(str(Path(a).parent) == str(short) for a in ran), ran
+    assert {Path(a).stem for a in ran} >= {"initdb", "pg_ctl", "postgres", "pg_dump"}
+
+
+def test_initdb_is_refused_naming_the_fix_when_the_short_path_is_not_ascii(tmp_home, tcp, short_bin, monkeypatch):
+    long, _ = short_bin
+    monkeypatch.setattr(platform_ops, "short_path", lambda p: Path(p))          # no 8.3 names on that volume
+    monkeypatch.setattr(embedded_pg.subprocess, "run", lambda *a, **k: pytest.fail("a Postgres program was run"))
+    monkeypatch.setattr(platform_ops, "restrict_to_owner", lambda folder: None)
+    with pytest.raises(provision.InitRefused) as e:
+        embedded_pg.EmbeddedPostgres(tmp_home / "pg")._initdb()
+    msg = str(e.value)
+    assert "SLOPYMEM_HOME" in msg and "ASCII" in msg and "#16926" in msg and str(long) in msg
+    assert not (tmp_home / "pg-password").exists()                             # refused before anything is made

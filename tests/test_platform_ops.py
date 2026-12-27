@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from slopymemory import paths, platform_ops, updates
+from portable import WINDOWS
 
 linux_only = pytest.mark.skipif(sys.platform == "win32", reason="the Linux branch")
 BREAKAWAY = 0x01000000
@@ -618,3 +619,16 @@ def _winreg(monkeypatch, value):
 def test_long_paths_are_read_from_the_registry_and_a_missing_value_is_off(monkeypatch, value, want):
     _winreg(monkeypatch, value)
     assert platform_ops.long_paths_enabled() is want
+
+
+def test_short_path_is_the_path_itself_off_windows(tmp_path):
+    assert platform_ops.short_path(tmp_path / "Åsa") == tmp_path / "Åsa"
+
+
+@pytest.mark.skipif(not WINDOWS, reason="asks Windows for an 8.3 name")
+def test_short_path_names_the_same_folder_on_windows(tmp_path):
+    d = tmp_path / "a long folder name Å"
+    d.mkdir()
+    s = platform_ops.short_path(d)
+    assert s.exists() and os.path.samefile(s, d)
+    assert platform_ops.short_path(tmp_path / "missing") == tmp_path / "missing"      # no 8.3 name to give: itself

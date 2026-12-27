@@ -114,6 +114,23 @@ def unavailable_reason() -> str | None:
     return None
 
 
+def program(tool: str) -> str:
+    """How a Postgres program of the wheel is started: by the short (8.3) path of its folder on Windows. PostgreSQL
+    finds its share and lib folders from its own path, and initdb puts that path into a COPY the UTF-8 database
+    refuses when it is not ASCII (PostgreSQL bug #16926), as under a profile named with a letter like Å."""
+    return str(platform_ops.short_path(BIN) / platform_ops.exe(tool))
+
+
+def non_ascii_reason() -> str | None:
+    """Why initdb cannot run from where the wheel lies: its programs' path, even in its short form, is not ASCII."""
+    if not platform_ops.IS_WINDOWS or BIN is None or str(platform_ops.short_path(BIN)).isascii():
+        return None
+    return (f"the embedded Postgres cannot be set up from {BIN}: that path has a letter outside ASCII and Windows "
+            f"keeps no short (8.3) name for it, and PostgreSQL's initdb fails on such a path (PostgreSQL bug #16926) "
+            f"— set SLOPYMEM_HOME to a folder whose path is plain ASCII (e.g. C:\\slopymemory) and run the install "
+            f"again — see SETUP.md#postgres")
+
+
 def available() -> bool:
     return unavailable_reason() is None
 
@@ -155,7 +172,7 @@ class EmbeddedPostgres:
             raise InitRefused(f"{reason} — see SETUP.md#postgres")
         with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
             try:
-                done = subprocess.run([str(BIN / platform_ops.exe(tool)), *args], stdin=subprocess.DEVNULL,
+                done = subprocess.run([program(tool), *args], stdin=subprocess.DEVNULL,
                                       stdout=out, stderr=err, timeout=timeout)
             except subprocess.TimeoutExpired as e:
                 raise InitRefused(f"{tool} did not finish within {timeout:g} s — log: {self.log_file()} — see SETUP.md#postgres") from e
@@ -194,6 +211,8 @@ class EmbeddedPostgres:
         # own (removed after) and kept as the passfile; then pg_hba.conf is replaced by the one loopback rule.
         # UTF-8 with the builtin C.UTF-8 locale: the same on every machine, independent of the environment's LANG.
         # English server messages: the log is read by agents.
+        if (why := non_ascii_reason()) is not None:     # before anything is made
+            raise InitRefused(why)
         common = ["-D", str(self.pgdata), "-U", ROLE]
         rest = ["--encoding=UTF8", "--locale-provider=builtin", "--builtin-locale=C.UTF-8", "--lc-messages=C",
                 "--no-instructions"]
@@ -275,7 +294,7 @@ class EmbeddedPostgres:
         surfaced, never silently read as "not running"."""
         if (reason := unavailable_reason()) is not None:
             raise InitRefused(f"{reason} — see SETUP.md#postgres")
-        result = subprocess.run([str(BIN / platform_ops.exe("pg_ctl")), "-D", str(self.pgdata), "status"],
+        result = subprocess.run([program("pg_ctl"), "-D", str(self.pgdata), "status"],
                                 capture_output=True, stdin=subprocess.DEVNULL, timeout=30)      # starts nothing: pipes are safe
         if result.returncode == 0:
             return True
@@ -365,7 +384,7 @@ class EmbeddedPostgres:
     def describe(self) -> str:
         if (reason := unavailable_reason()) is not None:
             return f"embedded Postgres: unavailable — {reason}"
-        version = _decode(subprocess.run([str(BIN / platform_ops.exe("postgres")), "--version"], capture_output=True,
+        version = _decode(subprocess.run([program("postgres"), "--version"], capture_output=True,
                                          stdin=subprocess.DEVNULL).stdout).strip() or "PostgreSQL (version unknown)"
         version = version.replace("postgres (PostgreSQL)", "PostgreSQL")
         if self.is_running():

@@ -60,7 +60,7 @@ function Remove-Tree([string]$Path) {
     if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path -Recurse -Force }
 }
 
-function Find-Python313 {                           # what `uv python find --system 3.13` finds, without running uv
+function Find-Python313 {                           # what `uv python find --system 3.13` finds, read-only, without uv
     foreach ($n in 'python3.13', 'python3', 'python') {
         foreach ($c in @(Get-Command $n -CommandType Application -ErrorAction SilentlyContinue)) {
             if ($c.Path -like '*\WindowsApps\*') { continue }       # the Store's stand-in, not a Python
@@ -72,6 +72,13 @@ function Find-Python313 {                           # what `uv python find --sys
     if (Test-Path -LiteralPath $d) {
         $m = @(Get-ChildItem -LiteralPath $d -Directory | Where-Object { $_.Name -like 'cpython-3.13*' })
         if ($m.Count) { return $m[0].FullName }
+    }
+    foreach ($root in 'HKCU:\Software\Python\PythonCore', 'HKLM:\Software\Python\PythonCore') {   # PEP 514, as uv reads it
+        foreach ($k in @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like '3.13*' })) {
+            $ip = Get-ItemProperty -LiteralPath (Join-Path $k.PSPath 'InstallPath') -ErrorAction SilentlyContinue
+            $exe = if ($ip.ExecutablePath) { $ip.ExecutablePath } elseif ($ip.'(default)') { Join-Path $ip.'(default)' 'python.exe' }
+            if ($exe -and (Test-Path -LiteralPath $exe)) { return $exe }
+        }
     }
     $null
 }
