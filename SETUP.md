@@ -88,8 +88,14 @@ hook. `slopymem doctor` warns; update with `claude update`.
   `%USERPROFILE%\.slopymemory\src`, and it may report files in `venv` that it could not remove, since it runs from
   there. Delete `src` and `venv` by hand afterwards. Do not delete the whole folder unless you also want your memories
   gone: without `--data` the stores, `pg`, `pg-password` and `pg-port` are kept, as on Linux.
-- **Servers that outlive the session.** The store server and the embedded Postgres may be ended with the session that
-  started them. They start again at the next one; Postgres recovers, and committed saves are kept.
+
+**Servers that outlive the session.** On Windows a store's server and the embedded Postgres are started by per-user
+Scheduled Tasks, so they keep running when the session that started them ends. They are in the Task Scheduler folder
+`\slopymemory\`, one per store and one for Postgres, named after a tag of the home's path. They run as you, only while
+you are logged on, with no password kept, no admin rights and no console window. Each is made (or updated) when its
+server starts. `slopymem doctor` warns when one is missing or broken, and `slopymem start <store>` makes it again.
+Uninstall removes them. If a task cannot be used, the store's log says why and the server is started directly; it may
+then end with the session, and starts again at the next one (Postgres recovers; committed saves are kept).
 
 **Stopping.** On Windows a store is stopped at once; a save in progress is finished on the next start.
 
@@ -330,7 +336,7 @@ cat ~/.slopymemory/registry.toml; slopymem list
 
 **Symptom:** tools hang or the launcher reports 'no server answering'
 
-**Verifies:** each store's server answers HTTP on its port
+**Verifies:** each store's server answers HTTP on its port; on Windows also that the Scheduled Task which starts it (and the one for the embedded Postgres) is there and runs this install's pythonw.exe (a missing or broken one is a WARN: the next start falls back to a direct start, which may end with the session)
 
 **See for yourself:**
 
@@ -338,7 +344,7 @@ cat ~/.slopymemory/registry.toml; slopymem list
 slopymem list; ss -ltnp | grep 87
 ```
 
-**Fix:** slopymem start <store>; read ~/.slopymemory/logs/<store>.log
+**Fix:** slopymem start <store> (on Windows it also recreates the store's Scheduled Task); read ~/.slopymemory/logs/<store>.log
 
 ## harnesses
 

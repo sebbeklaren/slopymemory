@@ -538,3 +538,26 @@ def test_initdb_is_refused_naming_the_fix_when_the_short_path_is_not_ascii(tmp_h
     msg = str(e.value)
     assert "SLOPYMEM_HOME" in msg and "ASCII" in msg and "#16926" in msg and str(long) in msg
     assert not (tmp_home / "pg-password").exists()                             # refused before anything is made
+
+
+def test_pg_ctl_start_runs_outside_the_session_by_the_home_s_postgres_task(tmp_home, monkeypatch):
+    """Windows starts `pg_ctl start` through the home's Scheduled Task (platform_ops.run_outside_session), so the
+    postmaster it leaves running is not in the session's job; its failure still carries pg_ctl's own words."""
+    seen = []
+
+    def run_outside(home, purpose, args, *, timeout, note_log):
+        seen.append((home, purpose, args, timeout, note_log))
+        return 1, b"", "could not bind: Åsa\n".encode("utf-8")
+
+    monkeypatch.setattr(platform_ops, "run_outside_session", run_outside)
+    monkeypatch.setattr(embedded_pg, "_port", lambda pgdata: 8899)
+    epg = embedded_pg.EmbeddedPostgres(tmp_home / "pg")
+    if embedded_pg.unavailable_reason() is not None:
+        pytest.skip("the embedded Postgres wheel is not installed")
+    with pytest.raises(provision.InitRefused) as e:
+        epg._start()
+    (home, purpose, args, timeout, note_log), = seen
+    assert home == tmp_home and purpose == "postgres" and note_log == epg.log_file()
+    assert args[0] == embedded_pg.program("pg_ctl") and args[-1] == "start"
+    assert timeout == embedded_pg.START_TIMEOUT_S + 30
+    assert "pg_ctl: could not bind: Åsa" in str(e.value)

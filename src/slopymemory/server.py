@@ -67,16 +67,18 @@ def server_command(store: Store) -> list[str]:
 _spawned: dict[int, subprocess.Popen] = {}
 
 
-def spawn_detached(store: Store) -> subprocess.Popen:
-    """Start the server detached from us and RETURN the Popen: the caller polls it, so a server that
-    dies at once is reported at once, with its exit code."""
+def spawn_detached(store: Store):
+    """Start the server detached from us and RETURN its handle (a Popen; on Windows the store's Scheduled Task's
+    `TaskStarted`, see `platform_ops.popen_outside_session`): the caller polls it, so a server that dies at once is
+    reported at once, with its exit code."""
     store.log_file().parent.mkdir(parents=True, exist_ok=True)
     store.path().mkdir(parents=True, exist_ok=True)
     env = {**os.environ, **store.server_env()}
-    with open(store.log_file(), "ab") as log:
-        p = platform_ops.popen_detached(server_command(store), env=env, cwd=store.path(),
-                                        stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
-    _spawned[p.pid] = p
+    p = platform_ops.popen_outside_session(paths.home(), f"store-{store.name}", server_command(store), env=env,
+                                           cwd=store.path(), log=store.log_file(), ready_port=store.port,
+                                           wait_s=DEADLINE_S)
+    if isinstance(p, subprocess.Popen):
+        _spawned[p.pid] = p
     return p
 
 

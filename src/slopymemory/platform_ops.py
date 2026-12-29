@@ -8,14 +8,19 @@ importing never fails."""
 from __future__ import annotations
 
 import contextlib
+import csv
+import hashlib
+import json
 import os
 import platform
 import re
+import secrets
 import shlex
 import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -139,6 +144,292 @@ def popen_detached(args: list[str], *, popen=None, **kwargs):
     if hasattr(log, "fileno"):                     # the descriptor, so a text and a binary log are written alike
         os.write(log.fileno(), f"slopymemory: detached start: {note}\n".encode())
     return process
+
+
+# Windows: a program started from the session, even with the job breakaway granted, was measured ending with the
+# session under the MCP SDK's client (measured in CI). So there a store server and the embedded Postgres are started
+# by a per-user Scheduled Task instead: the Task Scheduler starts `pythonw.exe -m slopymemory.task_start <request>`, which
+# starts the program (`popen_detached`) and writes what became of it; the program is then a child of the Task
+# Scheduler, not of the session. One task per home and purpose (`store-<name>`, `postgres`), in our own folder,
+# created or updated (/Create /F) at each start, run as the user, only while the user is logged on, with no stored
+# password and no admin rights. Anything that keeps the task from starting the program falls back to `popen_detached`
+# with a line saying so in the program's log. Linux: `popen_detached` as before; nothing else is run.
+TASK_FOLDER = "\\slopymemory\\"
+TASK_START_S = 20.0           # how long the starting side waits for the task's starter to say it started the program
+
+
+def task_name(home: Path, purpose: str) -> str:
+    """The task that starts `purpose` for this home: in our folder, a tag of the home's path (two homes, e.g. a
+    test's, never share a task), then the purpose."""
+    tag = hashlib.sha256(str(Path(home)).lower().encode("utf-8")).hexdigest()[:8]
+    return f"{TASK_FOLDER}{tag}-{purpose}"
+
+
+def task_paths(home: Path, purpose: str) -> dict[str, Path]:
+    """The files of one start through the task, in `<home>/run`: the request the starter reads (it holds the session's
+    environment, so it lives only until the starter has read it), its result, the task's XML while it is registered,
+    and a tool's own output."""
+    run = Path(home) / "run"
+    return {k: run / f"{purpose}.{ext}" for k, ext in
+            (("request", "request.json"), ("result", "result.json"), ("xml", "task.xml"), ("out", "out"), ("err", "err"))}
+
+
+def _pythonw() -> Path:
+    """The windowless interpreter beside ours: the task's program, so no console window ever opens."""
+    return Path(sys.executable).with_name("pythonw.exe")
+
+
+def task_xml(home: Path, purpose: str) -> str:
+    """The task's definition, for `schtasks /Create /XML`. No trigger (it runs only when asked); the user's own SID with
+    an interactive token (only while logged on, no password kept) at least privilege; no time limit (the default 72 h
+    would end it); parallel instances, so a start is never refused for one still running; batteries never stop it;
+    priority 5 (normal; the default 7 is below normal, and the server would inherit it)."""
+    from xml.sax.saxutils import escape
+    request = task_paths(home, purpose)["request"]
+    arguments = subprocess.list2cmdline(["-m", "slopymemory.task_start", str(request)])
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>{escape(f"slopymemory: starts {purpose} outside the session that asks for it (home {home})")}</Description>
+  </RegistrationInfo>
+  <Principals>
+    <Principal id="Author">
+      <UserId>{escape(_user_sid())}</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <StartWhenAvailable>false</StartWhenAvailable>
+    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>5</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{escape(str(_pythonw()))}</Command>
+      <Arguments>{escape(arguments)}</Arguments>
+      <WorkingDirectory>{escape(str(request.parent))}</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
+"""
+
+
+def _schtasks(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run([_system32("schtasks.exe"), *args], capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+
+
+def _said(done: subprocess.CompletedProcess) -> str:
+    return f"{console_text(done.stderr)} {console_text(done.stdout)}".strip() or f"exit {done.returncode}"
+
+
+def _note(log: Path, line: str) -> None:
+    log = Path(log)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "ab") as f:
+        f.write(f"slopymemory: detached start: {line}\n".encode())
+
+
+class TaskStarted:
+    """A program the Scheduled Task's starter started: its pid, and `poll()` / `returncode` as a Popen has them, read
+    from the starter's result (an exit code is known while the starter still watches the program)."""
+
+    def __init__(self, result: Path, nonce: str, pid: int):
+        self.result, self.nonce, self.pid, self.returncode = result, nonce, pid, None
+
+    def read(self) -> dict:
+        try:
+            r = json.loads(self.result.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return r if r.get("nonce") == self.nonce else {}
+
+    def poll(self) -> int | None:
+        if self.returncode is None:
+            self.returncode = self.read().get("returncode")
+        return self.returncode
+
+    def done(self) -> bool:
+        return bool(self.read().get("done"))
+
+
+def _start_through_task(home: Path, purpose: str, args: list[str], *, env: dict | None, cwd, stdout: Path,
+                        stderr: Path | None, ready_port: int | None, wait_s: float) -> TaskStarted:
+    """Register the task, run it, and wait for its starter to say the program started. OSError (or a
+    SubprocessError) with the reason when any of it fails; a request the starter has not read is taken back first,
+    so a task that starts late starts nothing."""
+    pythonw = _pythonw()
+    if not pythonw.is_file():
+        raise OSError(f"no pythonw.exe beside {sys.executable}")
+    p = task_paths(home, purpose)
+    run_dir = p["request"].parent
+    if not run_dir.is_dir():
+        restrict_to_owner(run_dir)                  # the request holds the session's environment: the user's alone
+    for f in (p["request"], p["result"]):
+        f.unlink(missing_ok=True)
+    nonce = secrets.token_hex(8)
+    request = {"nonce": nonce, "args": [str(a) for a in args], "env": env, "cwd": None if cwd is None else str(cwd),
+            "stdout": str(stdout), "stderr": None if stderr is None else str(stderr), "ready_port": ready_port,
+            "wait_s": wait_s, "result": str(p["result"])}
+    name = task_name(home, purpose)
+    try:
+        tmp = p["request"].with_name(p["request"].name + ".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            set_owner_only(f.fileno(), 0o600)
+            f.write(json.dumps(request))
+        os.replace(tmp, p["request"])
+        p["xml"].write_bytes(task_xml(home, purpose).encode("utf-16"))         # with its BOM, as schtasks reads it
+        done = _schtasks("/Create", "/TN", name, "/XML", str(p["xml"]), "/F")
+        if done.returncode:
+            raise OSError(f"schtasks /Create exited {done.returncode}: {_said(done)}")
+        done = _schtasks("/Run", "/TN", name)
+        if done.returncode:
+            raise OSError(f"schtasks /Run exited {done.returncode}: {_said(done)}")
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < TASK_START_S:
+            r = TaskStarted(p["result"], nonce, 0).read()
+            if r.get("error"):
+                raise OSError(f"its starter could not start {args[0]}: {r['error']}")
+            if r.get("pid"):
+                return TaskStarted(p["result"], nonce, r["pid"])
+            time.sleep(0.1)
+        raise OSError(f"it did not start within {TASK_START_S:g} s")
+    except BaseException:
+        p["request"].unlink(missing_ok=True)
+        raise
+    finally:
+        p["xml"].unlink(missing_ok=True)
+
+
+def popen_outside_session(home: Path, purpose: str, args: list[str], *, env: dict, cwd, log: Path,
+                          ready_port: int | None, wait_s: float, popen=None):
+    """Start a program that must outlive the session (a store server), its output appended to `log`; returns a Popen
+    or, on Windows, a `TaskStarted`. Linux: `popen_detached`. Windows: through the Scheduled Task (see above); when
+    that cannot be used, `popen_detached` with a line in `log` saying why."""
+    log = Path(log)
+    if IS_WINDOWS:
+        name = task_name(home, purpose)
+        try:
+            started = _start_through_task(home, purpose, args, env=env, cwd=cwd, stdout=log, stderr=None,
+                                          ready_port=ready_port, wait_s=wait_s)
+            _note(log, f"through the Scheduled Task {name} (pid {started.pid})")
+            return started
+        except (OSError, subprocess.SubprocessError) as e:
+            _note(log, f"the Scheduled Task {name} could not be used ({e}); started directly instead")
+    with open(log, "ab") as out:
+        return popen_detached(args, popen=popen, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out,
+                              stderr=subprocess.STDOUT)
+
+
+def run_outside_session(home: Path, purpose: str, args: list[str], *, timeout: float,
+                        note_log: Path) -> tuple[int, bytes, bytes]:
+    """Run a program to its end — `pg_ctl start`, whose postmaster must outlive the session — and return (exit code,
+    stdout, stderr). Its output goes to files, never pipes (the postmaster inherits them). Linux: a plain run.
+    Windows: through the Scheduled Task, falling back to a plain run with a line in `note_log` saying why.
+    subprocess.TimeoutExpired past `timeout`."""
+    if IS_WINDOWS:
+        p = task_paths(home, purpose)
+        name = task_name(home, purpose)
+        for f in (p["out"], p["err"]):
+            f.unlink(missing_ok=True)
+        started = None
+        try:
+            started = _start_through_task(home, purpose, args, env=dict(os.environ), cwd=None, stdout=p["out"],
+                                          stderr=p["err"], ready_port=None, wait_s=timeout)
+            _note(note_log, f"through the Scheduled Task {name} (pid {started.pid})")
+        except (OSError, subprocess.SubprocessError) as e:
+            _note(note_log, f"the Scheduled Task {name} could not be used ({e}); started directly instead")
+        if started is not None:
+            t0 = time.monotonic()
+            while not started.done():
+                if time.monotonic() - t0 > timeout + 5:
+                    break
+                time.sleep(0.1)
+            code = started.poll()
+            try:
+                if code is None:
+                    raise subprocess.TimeoutExpired(args, timeout)
+                return code, p["out"].read_bytes(), p["err"].read_bytes()
+            finally:
+                for f in (p["out"], p["err"], p["result"]):
+                    with contextlib.suppress(OSError):
+                        f.unlink(missing_ok=True)
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        done = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=out, stderr=err, timeout=timeout)
+        out.seek(0)
+        err.seek(0)
+        return done.returncode, out.read(), err.read()
+
+
+def _xml_text(data: bytes) -> str:
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return data.decode("utf-16", errors="replace")
+    if b"\x00" in data[:200]:
+        return data.decode("utf-16-le", errors="replace")
+    return console_text(data)
+
+
+def task_problem(home: Path, purpose: str) -> str | None:
+    """What is wrong with the task that starts `purpose` for this home, else None (and always None on Linux): it is
+    missing, or it runs another program or another request than this install's (a moved venv, an older home)."""
+    if not IS_WINDOWS:
+        return None
+    from xml.sax.saxutils import unescape
+    name = task_name(home, purpose)
+    try:
+        done = _schtasks("/Query", "/TN", name, "/XML")
+    except (OSError, subprocess.SubprocessError) as e:
+        return f"the Scheduled Task {name} could not be read: {e}"
+    if done.returncode:
+        return f"the Scheduled Task {name} is missing ({_said(done)})"
+    text = _xml_text(done.stdout)
+    command = unescape((re.search(r"<Command>(.*?)</Command>", text, re.S) or [None, ""])[1]).strip().strip('"')
+    arguments = unescape((re.search(r"<Arguments>(.*?)</Arguments>", text, re.S) or [None, ""])[1])
+    if command.lower() != str(_pythonw()).lower():
+        return f"the Scheduled Task {name} runs {command or 'nothing'}, not {_pythonw()}"
+    if str(task_paths(home, purpose)["request"]).lower() not in arguments.lower():
+        return f"the Scheduled Task {name} starts something else: {arguments.strip()}"
+    return None
+
+
+def list_tasks(home: Path) -> list[str]:
+    """This home's tasks, by name; [] on Linux. OSError when the Task Scheduler cannot be asked."""
+    if not IS_WINDOWS:
+        return []
+    done = _schtasks("/Query", "/FO", "CSV", "/NH")
+    if done.returncode:
+        raise OSError(f"schtasks /Query exited {done.returncode}: {_said(done)}")
+    prefix = task_name(home, "").lower()
+    names = []
+    for row in csv.reader(console_text(done.stdout).splitlines()):
+        if row and row[0].lower().startswith(prefix) and row[0] not in names:
+            names.append(row[0])
+    return names
+
+
+def remove_tasks(home: Path) -> list[str]:
+    """Delete this home's tasks (and only these) and return their names; [] on Linux. OSError naming every task
+    that could not be deleted, after the others are."""
+    if not IS_WINDOWS:
+        return []
+    removed, failed = [], []
+    for name in list_tasks(home):
+        d = _schtasks("/Delete", "/TN", name, "/F")
+        (failed.append(f"{name}: {_said(d)}") if d.returncode else removed.append(name))
+    if failed:
+        raise OSError("Scheduled Task not deleted: " + "; ".join(failed))
+    return removed
 
 
 def venv_bin(venv: Path) -> Path:
@@ -515,6 +806,17 @@ def _system32(program: str) -> str:
     return os.environ.get("SystemRoot", r"C:\Windows").rstrip("\\") + "\\System32\\" + program
 
 
+def _user_sid() -> str:
+    """The current user's SID (Windows), from `whoami /user`. OSError with whoami's own words when it gives none."""
+    who = subprocess.run([_system32("whoami.exe"), "/user", "/fo", "csv", "/nh"], capture_output=True,
+                         stdin=subprocess.DEVNULL, timeout=30)
+    text = console_text(who.stdout).strip()
+    sid = text.rsplit(",", 1)[-1].strip().strip('"') if who.returncode == 0 else ""
+    if not sid.startswith("S-1-"):
+        raise OSError(f"whoami /user answered {(text or console_text(who.stderr)).strip()!r}")
+    return sid
+
+
 def restrict_to_owner(folder: Path) -> None:
     """Make the folder (created if missing) reachable by its user alone, and everything later made in it. Linux:
     nothing — its files keep their own owner-only modes (0700 data dir, 0600 password), as before. Windows has no such
@@ -526,13 +828,10 @@ def restrict_to_owner(folder: Path) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     if not IS_WINDOWS:
         return
-    who = subprocess.run([_system32("whoami.exe"), "/user", "/fo", "csv", "/nh"], capture_output=True,
-                         stdin=subprocess.DEVNULL, timeout=30)
-    text = console_text(who.stdout).strip()
-    sid = text.rsplit(",", 1)[-1].strip().strip('"') if who.returncode == 0 else ""
-    if not sid.startswith("S-1-"):
-        raise OSError(f"cannot restrict {folder} to its owner: whoami /user answered "
-                      f"{(text or console_text(who.stderr)).strip()!r}")
+    try:
+        sid = _user_sid()
+    except OSError as e:
+        raise OSError(f"cannot restrict {folder} to its owner: {e}") from None
     done = subprocess.run([_system32("icacls.exe"), str(folder), "/inheritance:r", "/grant:r", f"*{sid}:(OI)(CI)F"],
                           capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
     if done.returncode != 0:

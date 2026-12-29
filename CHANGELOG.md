@@ -21,6 +21,11 @@ Restart your stores: `slopymem stop <name>` then `slopymem start <name>` (an aut
 - On Windows, Codex is not registered by the installer (`slopymem doctor` notes it), and `slopymem update` and the
   doctor say that automatic updates come in a later release.
 - On Windows, a store is stopped at once; a save in progress is finished on the next start.
+- On Windows, the store servers and the embedded Postgres are started by per-user Scheduled Tasks (in the Task
+  Scheduler folder `\slopymemory\`; run as you only while you are logged on, no password kept, no admin, no console
+  window), so they keep running after the Claude Code session that started them ends. The install plan names them,
+  `slopymem doctor` warns when one is missing or broken (`slopymem start <store>` makes it again), and uninstall
+  removes them. If a task cannot be used, the store's log says so and the server is started directly.
 - Linux too: a few Postgres and doctor messages say more (the reason a started Postgres does not answer; 'exited with
   code N'; the doctor's postgres fix text; a harness command that cannot start is reported instead of crashing).
 

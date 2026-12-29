@@ -788,7 +788,11 @@ def cmd_uninstall(a) -> int:
     codex_kept = (not hm_unreadable and hm_status.get("codex", "").startswith("unknown (")
                   and hm.has_record("codex"))
     names = ", ".join(st.name for st in stores) or "none"
-    if not home.exists() and not to_unregister and not offer_files and not hook_files and not has_link and not to_restore and not hm_unreadable and not codex_kept:
+    try:                                    # Windows: the tasks that start this home's servers; none on Linux
+        tasks, tasks_unreadable = platform_ops.list_tasks(home), None
+    except (OSError, subprocess.SubprocessError) as e:
+        tasks, tasks_unreadable = [], str(e)
+    if not home.exists() and not to_unregister and not offer_files and not hook_files and not has_link and not to_restore and not hm_unreadable and not codex_kept and not tasks:
         print(f"nothing to uninstall: {home} does not exist and no harness has the launcher registered"); return 0
     print("uninstall will remove:")
     if hm_unreadable:
@@ -800,6 +804,10 @@ def cmd_uninstall(a) -> int:
               f"restore by hand: codex features enable memories")
     if pgdir.exists():                      # its binaries live in the venv: a cluster left running would outlive them
         print("  (first: stop the embedded Postgres if it is running — its data is kept" + ("" if a.data else " unless --data") + ")")
+    if tasks:
+        print(f"  the Scheduled Tasks {', '.join(tasks)}")
+    elif tasks_unreadable:
+        print(f"  the Scheduled Tasks of this home: not listed ({tasks_unreadable}); removed if there")
     print(f"  the venv {venv}" + ("" if venv.exists() else " (not there)"))
     print("  harness registrations: " + (", ".join(h.name for h in to_unregister) or "none"))
     print("  the offer line in: " + (", ".join(str(f) for _, f in offer_files) or "none present"))
@@ -859,6 +867,12 @@ def cmd_uninstall(a) -> int:
                         f"nothing more was removed — the venv is KEPT, pg_ctl lives in it. Stop the cluster by hand:\n"
                         f"  {pg_ctl} -D {pgdir} -m fast stop\n"
                         f"(or, if pg_ctl cannot: kill -TERM $(head -1 {pgdir / 'postmaster.pid'})), then run `slopymem uninstall` again")
+    if tasks or tasks_unreadable:           # nothing they started runs any more
+        try:
+            for name in platform_ops.remove_tasks(home):
+                print(f"removed the Scheduled Task {name}")
+        except (OSError, subprocess.SubprocessError) as e:
+            rc = fail(f"{e} — delete it by hand: schtasks /Delete /TN <name> /F")
     if a.data:
         rc |= _rmtree(stores_dir) | _rmtree(pgdir) | _rmtree(pgdir.with_name(pgdir.name + ".lock"))
         rc |= _rmtree(embedded_pg.port_file(pgdir)) | _rmtree(embedded_pg.passfile(pgdir))   # on TCP (Windows) only
@@ -882,7 +896,7 @@ def cmd_uninstall(a) -> int:
                 print(f"removed the command link {cl.link(link_bin)}")
         except OSError as e:
             rc = fail(f"the command link {cl.link(link_bin)} could not be removed: {e}")
-    rc |= _rmtree(logs)
+    rc |= _rmtree(logs) | _rmtree(home / "run")     # run/: the Scheduled Tasks' start results (Windows)
     for mark in ("noticed", "command-link-declined", "update-result.json"):   # carried across an update, never across a reinstall
         rc |= _rmtree(home / mark)
     if reg.exists():

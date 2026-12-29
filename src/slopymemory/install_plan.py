@@ -217,8 +217,15 @@ def plan(venv: Path, home: Path, *, harness: bool = True, postgres: str | None =
                      else [str(home / "pg") + " (only if the embedded one is chosen)"]),
           "note": ("PostgreSQL 18 + pgvector from a package, under the home" if postgres == "embedded" else
                    "the system Postgres gets one database per store, and a scratch database to verify it")}
+    tasks = None
     if windows:                                     # the installer's own copy of the code
         writes.append(str(home / "src"))
+        names = [platform_ops.task_name(home, "store-<name>"), platform_ops.task_name(home, "postgres")]
+        writes.append(f"Task Scheduler: {', '.join(names)}")
+        tasks = {"names": names,
+                 "note": "per-user Scheduled Tasks that start each store's server and the embedded Postgres outside "
+                         "the session (so they outlive it); each is made at its first start, runs as you only while "
+                         "you are logged on, keeps no password and needs no admin rights; uninstall removes them"}
         if postgres != "system" and (ok := _pg_path_ok(venv)) is not True:
             if ok is None:
                 pg["path_check"] = (f"checked at install: whether the embedded Postgres can run from {venv} (its path has "
@@ -255,6 +262,7 @@ def plan(venv: Path, home: Path, *, harness: bool = True, postgres: str | None =
            "blockers": blockers}
     if windows:
         out["long_paths"] = long_paths
+        out["scheduled_tasks"] = tasks
     return out
 
 

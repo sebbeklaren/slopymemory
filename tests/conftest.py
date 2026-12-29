@@ -49,8 +49,16 @@ def _no_real_claude_version(monkeypatch):
 
 @pytest.fixture
 def tmp_home(tmp_path, monkeypatch):
+    """A throwaway home. On Windows the Scheduled Tasks a test's starts made for it are deleted after the test, so a
+    run leaves none behind in the machine's Task Scheduler."""
     monkeypatch.setenv("SLOPYMEM_HOME", str(tmp_path / "home"))
-    return tmp_path / "home"
+    yield tmp_path / "home"
+    if WINDOWS:
+        from slopymemory import platform_ops
+        try:
+            platform_ops.remove_tasks(tmp_path / "home")
+        except Exception:                       # a test's own fake of subprocess.run or IS_WINDOWS: nothing to clean
+            pass
 
 
 @pytest.fixture

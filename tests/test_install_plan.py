@@ -360,10 +360,23 @@ def test_plan_on_windows_blocks_an_arm_machine(tmp_path, quiet, as_windows, monk
     assert "ARM64" in b and "x64" in b
 
 
+def test_plan_on_windows_names_the_scheduled_tasks_among_the_writes(tmp_path, quiet, as_windows):
+    """The store servers and the embedded Postgres are started by per-user Scheduled Tasks there (no admin, only
+    while the user is logged on); the plan says so, by the tasks' names."""
+    p = _plan(tmp_path, [])
+    home = tmp_path / "home"
+    names = platform_ops.task_name(home, "store-<name>") + ", " + platform_ops.task_name(home, "postgres")
+    assert f"Task Scheduler: {names}" in p["writes"]
+    t = p["scheduled_tasks"]
+    assert t["names"] == [platform_ops.task_name(home, "store-<name>"), platform_ops.task_name(home, "postgres")]
+    assert "logged on" in t["note"] and "admin" in t["note"] and "uninstall" in t["note"]
+
+
 def test_plan_on_linux_has_no_windows_keys(tmp_path, quiet, as_linux):
     p = _plan(tmp_path, [])
-    assert "long_paths" not in p and "reason" not in p["update_check"]
+    assert "long_paths" not in p and "reason" not in p["update_check"] and "scheduled_tasks" not in p
     assert str(tmp_path / "home" / "src") not in p["writes"]
+    assert not any("Task Scheduler" in w for w in p["writes"])
 
 
 @pytest.mark.skipif(not WINDOWS, reason="asks a real Windows uv where its folders are")
