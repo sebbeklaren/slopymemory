@@ -1,7 +1,8 @@
-import os, socket, http.server, threading
+import os, socket, http.server, subprocess, threading
 import pytest
 
 
+_REAL_RUN = subprocess.run                     # read at import, before any test patches it
 REAL_HOME = os.path.expanduser("~")          # read at import, before any test points HOME somewhere else
 from live_files import snapshot                 # tests/live_files.py: shared with test_live_guard.py
 from portable import WINDOWS, fake_program
@@ -53,11 +54,13 @@ def tmp_home(tmp_path, monkeypatch):
     run leaves none behind in the machine's Task Scheduler."""
     monkeypatch.setenv("SLOPYMEM_HOME", str(tmp_path / "home"))
     yield tmp_path / "home"
-    if WINDOWS:
-        from slopymemory import platform_ops
+    # Before the test's own patches are undone: a fake `subprocess.run` (some fail the test when anything runs) or
+    # IS_WINDOWS off means no real start made a task, so nothing is asked.
+    from slopymemory import platform_ops
+    if WINDOWS and platform_ops.IS_WINDOWS and platform_ops.subprocess.run is _REAL_RUN:
         try:
             platform_ops.remove_tasks(tmp_path / "home")
-        except Exception:                       # a test's own fake of subprocess.run or IS_WINDOWS: nothing to clean
+        except OSError:
             pass
 
 

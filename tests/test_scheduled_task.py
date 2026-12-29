@@ -30,6 +30,8 @@ def windows(monkeypatch, tmp_path):
     monkeypatch.setenv("SystemRoot", r"C:\Windows")
     monkeypatch.setattr(platform_ops, "_user_sid", lambda: SID)
     monkeypatch.setattr(platform_ops, "restrict_to_owner", lambda folder: Path(folder).mkdir(parents=True, exist_ok=True))
+    if not platform_ops.sys.platform == "win32":         # its Windows branch needs _winapi; the real one is tested apart
+        monkeypatch.setattr(platform_ops, "open_append", lambda path: open(path, "ab"))
     scripts = tmp_path / "venv" / "Scripts"
     scripts.mkdir(parents=True)
     (scripts / "pythonw.exe").write_bytes(b"")
@@ -405,3 +407,21 @@ def test_the_starter_retries_a_result_the_starting_side_is_reading(tmp_path, mon
     f = _request(tmp_path, [sys.executable, "-c", "pass"])
     assert task_start.main([str(f)]) == 0
     assert refused and _result(tmp_path)["returncode"] == 0
+
+
+def test_a_task_started_server_can_be_killed_and_waited_for_as_a_popen_can(tmp_path, monkeypatch):
+    """Callers holding the handle `spawn_detached` returns (tests that end their own children) use kill() and wait():
+    a TaskStarted ends the process by its pid (platform_ops.stop_process) and waits for it to be gone."""
+    result = tmp_path / "r.json"
+    result.write_text(json.dumps({"nonce": "n", "pid": 4242, "returncode": None, "done": True}), encoding="utf-8")
+    p = platform_ops.TaskStarted(result, "n", 4242)
+    stopped, alive = [], [True]
+    monkeypatch.setattr(platform_ops, "stop_process", lambda pid: (stopped.append(pid), alive.clear()))
+    monkeypatch.setattr(platform_ops, "_gone", lambda pid: not alive)
+    p.kill()
+    assert stopped == [4242] and p.wait(5) is None
+    monkeypatch.setattr(platform_ops, "stop_process", lambda pid: (_ for _ in ()).throw(ProcessLookupError(pid)))
+    p.kill()                                                         # already gone: nothing to say
+    alive.append(True)
+    with pytest.raises(subprocess.TimeoutExpired):
+        p.wait(0.3)

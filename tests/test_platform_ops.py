@@ -138,7 +138,11 @@ def test_own_group_kwargs_on_linux_is_a_new_session():
 
 
 def test_windows_process_flags(windows):
-    assert platform_ops.detach_kwargs() == {"creationflags": 0x8 | 0x200 | 0x08000000 | BREAKAWAY}
+    """A detached child gets a console of its own with no window (CREATE_NO_WINDOW), not none at all
+    (DETACHED_PROCESS): a console program started by a process without a console gets a NEW, visible console window,
+    and the venv's python.exe starts the real interpreter as its child, as pg_ctl starts postgres.exe (CI measured
+    both with a console). Under CREATE_NO_WINDOW those children inherit the windowless console."""
+    assert platform_ops.detach_kwargs() == {"creationflags": 0x200 | 0x08000000 | BREAKAWAY}
     assert platform_ops.own_group_kwargs() == {"creationflags": 0x200}
 
 
@@ -155,7 +159,7 @@ def test_windows_detached_start_falls_back_without_breakaway_and_logs_it(tmp_pat
     seen = []
     with open(tmp_path / "log", "ab") as log:
         assert platform_ops.popen_detached(["x"], popen=_popen_refusing_breakaway(seen), stdout=log) == "process"
-    assert seen == [0x8 | 0x200 | 0x08000000 | BREAKAWAY, 0x8 | 0x200 | 0x08000000]
+    assert seen == [0x200 | 0x08000000 | BREAKAWAY, 0x200 | 0x08000000]
     assert "breakaway refused" in (tmp_path / "log").read_text()
 
 
@@ -163,6 +167,29 @@ def test_windows_detached_start_logs_that_it_broke_away(tmp_path, windows):
     with open(tmp_path / "log", "a") as log:
         platform_ops.popen_detached(["x"], popen=lambda args, **kw: "process", stdout=log)
     assert "broke away" in (tmp_path / "log").read_text()
+
+
+def test_an_appending_log_keeps_every_writer_s_lines(tmp_path):
+    """A child's log is appended to by others while it runs (the starting side says how the child was started). A
+    handle opened "ab" on Windows writes at its own file position, so an inherited one overwrote those lines (CI: the
+    store log lost its "through the Scheduled Task" line). `open_append` gives a handle every write of which goes to
+    the end."""
+    log, go = tmp_path / "s.log", tmp_path / "go"
+    code = ("import os, sys, time\n"
+            "sys.stdout.write('a\\n'); sys.stdout.flush()\n"
+            f"while not os.path.exists({str(go)!r}): time.sleep(0.02)\n"
+            "sys.stdout.write('c\\n'); sys.stdout.flush()\n")
+    with platform_ops.open_append(log) as out:
+        child = subprocess.Popen([sys.executable, "-c", code], stdout=out)
+    deadline = time.monotonic() + 30
+    while b"a" not in log.read_bytes():
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    with platform_ops.open_append(log) as other:
+        other.write(b"b\n")
+    go.write_text("")
+    assert child.wait(30) == 0
+    assert log.read_bytes().splitlines() == [b"a", b"b", b"c"]
 
 
 @linux_only

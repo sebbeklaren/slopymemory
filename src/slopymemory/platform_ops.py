@@ -118,10 +118,12 @@ def own_group_kwargs() -> dict:
 def detach_kwargs() -> dict:
     """Popen kwargs for a child that outlives us. Use `popen_detached`, which handles a refused breakaway."""
     if IS_WINDOWS:
-        # No console and no window (Windows ignores CREATE_NO_WINDOW beside DETACHED_PROCESS; it does no harm),
-        # our own group, and out of the harness's job object, which may kill its members when a session ends.
-        return {"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
-                | subprocess.CREATE_NO_WINDOW | subprocess.CREATE_BREAKAWAY_FROM_JOB}
+        # A console of its own with no window, our own group, and out of the harness's job object, which may kill
+        # its members when a session ends. Not DETACHED_PROCESS: a console program started by a process without a
+        # console gets a new, visible console window, and the venv's python.exe starts the real interpreter as its
+        # child, as pg_ctl starts postgres.exe (CI measured both with a console). Those inherit the windowless one.
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+                | subprocess.CREATE_BREAKAWAY_FROM_JOB}
     return {"start_new_session": True}
 
 
@@ -236,7 +238,7 @@ def _said(done: subprocess.CompletedProcess) -> str:
 def _note(log: Path, line: str) -> None:
     log = Path(log)
     log.parent.mkdir(parents=True, exist_ok=True)
-    with open(log, "ab") as f:
+    with open_append(log) as f:
         f.write(f"slopymemory: detached start: {line}\n".encode())
 
 
@@ -261,6 +263,37 @@ class TaskStarted:
 
     def done(self) -> bool:
         return bool(self.read().get("done"))
+
+    def kill(self) -> None:
+        """End it (by its pid: it is not our child). Nothing when it is gone already."""
+        try:
+            stop_process(self.pid)
+        except ProcessLookupError:
+            pass
+
+    def wait(self, timeout: float | None = None) -> int | None:
+        """Wait until the process is gone; its exit code when the starter saw it (else None, as it is no child of
+        ours). subprocess.TimeoutExpired past `timeout`."""
+        t0 = time.monotonic()
+        while not _gone(self.pid):
+            if timeout is not None and time.monotonic() - t0 > timeout:
+                raise subprocess.TimeoutExpired(f"pid {self.pid}", timeout)
+            time.sleep(0.05)
+        return self.poll()
+
+
+def _gone(pid: int) -> bool:
+    """Whether no process has this pid any more."""
+    if IS_WINDOWS:
+        import psutil
+        return not psutil.pid_exists(pid) or ended(pid)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    return False
 
 
 def _start_through_task(home: Path, purpose: str, args: list[str], *, env: dict | None, cwd, stdout: Path,
@@ -327,7 +360,7 @@ def popen_outside_session(home: Path, purpose: str, args: list[str], *, env: dic
             return started
         except (OSError, subprocess.SubprocessError) as e:
             _note(log, f"the Scheduled Task {name} could not be used ({e}); started directly instead")
-    with open(log, "ab") as out:
+    with open_append(log) as out:
         return popen_detached(args, popen=popen, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out,
                               stderr=subprocess.STDOUT)
 
@@ -430,6 +463,21 @@ def remove_tasks(home: Path) -> list[str]:
     if failed:
         raise OSError("Scheduled Task not deleted: " + "; ".join(failed))
     return removed
+
+
+def open_append(path: Path):
+    """A binary file object every write of which goes to the end of the file, also through a handle a child
+    inherits. Linux: O_APPEND, as "ab" is. Windows: "ab" only moves Python's own position to the end before each of
+    its writes; a child writes at the handle's position and overwrites what others appended meanwhile (measured in
+    CI). There the file is opened with FILE_APPEND_DATA alone, which the system appends with."""
+    path = Path(path)
+    if not IS_WINDOWS:
+        return open(path, "ab")
+    import _winapi
+    import msvcrt
+    handle = _winapi.CreateFile(str(path), 0x0004 | 0x00100000,          # FILE_APPEND_DATA | SYNCHRONIZE
+                                0x1 | 0x2 | 0x4, 0, 4, 0x80, 0)           # share all; OPEN_ALWAYS; NORMAL
+    return open(msvcrt.open_osfhandle(handle, os.O_APPEND), "ab")
 
 
 def venv_bin(venv: Path) -> Path:

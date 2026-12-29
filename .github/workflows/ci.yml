@@ -147,15 +147,18 @@ jobs:
           & $env:VPY scripts\e2e_stdio.py --project "$env:RUNNER_TEMP\proj"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if (-not (Select-String -Quiet -Pattern 'postgres = "embedded"' "$env:SLOPYMEM_HOME\stores\proj\store.toml")) { Write-Output "the store is not on the embedded Postgres"; exit 1 }
-      - name: the store server and its Postgres outlived the session, started by the Scheduled Tasks, with no console
+      - name: the store server and its Postgres outlived the session, started by the Scheduled Tasks, with no console window
         # The session above has ended (its launcher and the MCP SDK's client are gone). Both must still answer; their
         # logs must say they were started through the Scheduled Task (not the direct start it falls back to); neither
-        # may have a console (AttachConsole on a process without one fails with ERROR_INVALID_HANDLE, 6 — the
-        # check's reading of that answer is unverified until this run shows it).
+        # may have a visible console window. A detached child has a console of its own WITHOUT a window
+        # (CREATE_NO_WINDOW), so the probe attaches to each process's console (FreeConsole, then AttachConsole(pid))
+        # and asks for its window (GetConsoleWindow, IsWindowVisible). Two controls calibrate the probe first: a
+        # process started with DETACHED_PROCESS (no console: AttachConsole must fail) and one with CREATE_NEW_CONSOLE
+        # (a console with a window).
         run: |
           schtasks.exe /Query /FO LIST /V /TN "\slopymemory\" 2>$null | Select-String -Pattern 'TaskName|Task To Run|Logon Mode|Run As User|Last Result'
           $py = @'
-          import ctypes, sys, time
+          import ctypes, subprocess, sys, time
           from slopymemory import paths, platform_ops, server
           from slopymemory.embedded_pg import EmbeddedPostgres
           from slopymemory.store import Store
@@ -167,24 +170,41 @@ jobs:
           lines = {f.name: [l for l in f.read_text(encoding="utf-8", errors="replace").splitlines() if "Scheduled Task" in l]
                    for f in (st.log_file(), paths.embedded_pg_dir() / "log")}
           k = ctypes.WinDLL("kernel32", use_last_error=True)
-          consoles = {}
-          for what, port in (("server", st.port), ("postgres", pg_port)):
-              pid = platform_ops.port_owner(port)
+          u = ctypes.WinDLL("user32")
+          k.GetConsoleWindow.restype = ctypes.c_void_p
+          def console(pid):
+              """(has a console, its window, visible) of the process, from attaching to its console."""
               k.FreeConsole()
-              attached = bool(k.AttachConsole(pid)) if pid else None
-              consoles[what] = (pid, attached, ctypes.get_last_error())
+              if not k.AttachConsole(pid):
+                  return (False, None, False, ctypes.get_last_error())
+              hwnd = k.GetConsoleWindow()
+              visible = bool(hwnd) and bool(u.IsWindowVisible(ctypes.c_void_p(hwnd)))
               k.FreeConsole()
+              return (True, hwnd, visible, 0)
+          base = getattr(sys, "_base_executable", sys.executable)   # the real interpreter, not the venv's launcher
+          controls = {}
+          for what, flags in (("DETACHED_PROCESS", subprocess.DETACHED_PROCESS), ("CREATE_NEW_CONSOLE", subprocess.CREATE_NEW_CONSOLE)):
+              c = subprocess.Popen([base, "-c", "import time; time.sleep(20)"], creationflags=flags)
+              time.sleep(1)
+              controls[what] = console(c.pid)
+              c.kill()
+          consoles = {what: (pid, *console(pid)) for what, pid in
+                      (("server", platform_ops.port_owner(st.port)), ("postgres", platform_ops.port_owner(pg_port)))}
           print("server answers:", up, "| Postgres answers:", pg_up)
           print("this home's tasks:", names)
           for name, said in lines.items():
               print(f"{name}: last start:", said[-1] if said else "(none)")
-          print("consoles (pid, attached, last error):", consoles)
+          print("controls (has console, window, visible, error):", controls)
+          print("consoles (pid, has console, window, visible, error):", consoles)
+          probe_ok = not controls["DETACHED_PROCESS"][0] and controls["CREATE_NEW_CONSOLE"][0]
+          if not probe_ok:
+              print("the probe does not read the controls as expected: its console verdict is not trusted")
           ok = (up and pg_up and len(names) == 2 and all(said and "through the Scheduled Task" in said[-1] for said in lines.values())
-                and not any(a for _, a, _ in consoles.values()))
+                and probe_ok and not any(c[3] for c in consoles.values()))
           sys.exit(0 if ok else 1)
           '@
           $py | & $env:VPY -
-          if ($LASTEXITCODE) { Write-Output "FAIL: not outlived, not through the Scheduled Task, or a console"; exit 1 }
+          if ($LASTEXITCODE) { Write-Output "FAIL: not outlived, not through the Scheduled Task, or a visible console window"; exit 1 }
       - name: no path reaches 260 characters (Windows without long paths stops at 259; this runner has them on)
         # After the session, so the __pycache__ files a run writes are counted. The depth below each folder is what
         # install_plan.VENV_DEPTH stands for on a machine without long paths.

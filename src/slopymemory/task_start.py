@@ -55,8 +55,8 @@ def main(argv: list[str]) -> int:
     result = Path(request["result"])
     nonce = request["nonce"]
     try:
-        with open(request["stdout"], "ab") as out:
-            err = open(request["stderr"], "ab") if request.get("stderr") else None
+        with platform_ops.open_append(request["stdout"]) as out:
+            err = platform_ops.open_append(request["stderr"]) if request.get("stderr") else None
             try:
                 process = platform_ops.popen_detached(
                     request["args"], env=request.get("env"), cwd=request.get("cwd"), stdin=subprocess.DEVNULL, stdout=out,
@@ -65,7 +65,7 @@ def main(argv: list[str]) -> int:
                 if err is not None:
                     err.close()
     except Exception as e:                       # a program that is not there, a folder that is not: said, not raised
-        _write(result, {"nonce": nonce, "pid": None, "returncode": None, "done": True, "error": f"{type(e).__name__}: {e}"})
+        _write(result, {"nonce": nonce, "pid": None, "returncode": None, "done": True, "error": f"{request['args'][0]}: {type(e).__name__}: {e}"})
         return 1
     _write(result, {"nonce": nonce, "pid": process.pid, "returncode": None, "done": False})
     port, deadline = request.get("ready_port"), time.monotonic() + float(request.get("wait_s") or 0)
