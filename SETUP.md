@@ -93,11 +93,12 @@ hook. `slopymem doctor` warns; update with `claude update`.
 
 **Stopping.** On Windows a store is stopped at once; a save in progress is finished on the next start.
 
-**Long paths.** With `LongPathsEnabled` off (the Windows default), the install stops at its plan when the venv's path is
-longer than 99 characters. Either set `SLOPYMEM_HOME` to a shorter folder before installing
-(`$env:SLOPYMEM_HOME = 'C:\slopymemory'`), or have `LongPathsEnabled = 1` set under
-`HKLM\SYSTEM\CurrentControlSet\Control\FileSystem`, which needs admin rights. The default home is well within the limit
-for an ordinary user name.
+**Long paths.** With `LongPathsEnabled` off (the Windows default), the install stops at its plan when one of the folders
+it fills has too long a path: the venv (at most 95 characters; move it with `SLOPYMEM_HOME`, e.g.
+`$env:SLOPYMEM_HOME = 'C:\slopymemory'`), uv's cache (at most 77; `UV_CACHE_DIR`) or the Hugging Face folder (at most 67;
+`HF_HOME`). The plan names the folder. Or have `LongPathsEnabled = 1` set under
+`HKLM\SYSTEM\CurrentControlSet\Control\FileSystem`, which needs admin rights. The default folders are well within the
+limits for an ordinary user name.
 
 **Who can reach a store.** The embedded Postgres listens on `127.0.0.1` only and takes a generated password
 (`scram-sha-256`), kept in `pg-password` in the home. Before that file is written, the home folder is cut off from the

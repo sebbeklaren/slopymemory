@@ -20,8 +20,11 @@ from . import install_steps as st
 from . import harnesses as hs
 
 SCHEMA = 1
-# Windows without long paths stops at 259 characters; the longest file a venv holds (torch) lies this far below it.
-MAX_PATH, VENV_DEPTH = 259, 160
+# Windows without long paths stops at 259 characters. How far below each folder the install fills its longest file
+# lies: CI run 52175086858 measured 144 (venv), 162 (uv's cache: both a licence file of torch) and 172 (HF_HOME: the
+# model's code under modules\\transformers_modules), each given 20 of margin.
+MAX_PATH = 259
+VENV_DEPTH, UV_CACHE_DEPTH, HF_HOME_DEPTH = 164, 182, 192
 
 
 def _version() -> str:
@@ -161,6 +164,18 @@ def _pg_path_ok(venv: Path) -> bool | None:
     return True if str(venv.relative_to(have)).isascii() else None
 
 
+def _too_long(venv: Path, uv_cache: Path) -> list[str]:
+    """Windows without long paths: the folders the install fills whose path leaves too little room for what goes in."""
+    roots = (("venv", venv, VENV_DEPTH, "SLOPYMEM_HOME"),
+             ("uv cache", uv_cache, UV_CACHE_DEPTH, "UV_CACHE_DIR"),
+             ("Hugging Face folder", st.hf_home_from_env(), HF_HOME_DEPTH, "HF_HOME"))
+    return [f"the path of the {name} is too long for Windows without long paths ({len(str(path))} characters, at most "
+            f"{MAX_PATH - depth}): {path}. Either enable long paths (LongPathsEnabled = 1 under "
+            r"HKLM\SYSTEM\CurrentControlSet\Control\FileSystem; needs admin rights), or set "
+            f"{variable} to a shorter folder"
+            for name, path, depth, variable in roots if len(str(path)) + depth > MAX_PATH]
+
+
 def plan(venv: Path, home: Path, *, harness: bool = True, postgres: str | None = None, update_check: bool = True,
          auto_update: bool | None = None, known=None, lock: Path | None = None, cache="auto") -> dict:
     from agent_memory.config import settings          # standard library only: the pinned model revisions
@@ -173,11 +188,8 @@ def plan(venv: Path, home: Path, *, harness: bool = True, postgres: str | None =
     if windows:
         if (why := platform_ops.unsupported_machine()):
             blockers.append(why)
-        if not long_paths and len(str(venv)) + VENV_DEPTH > MAX_PATH:
-            blockers.append(f"the path of the venv is too long for Windows without long paths ({len(str(venv))} characters, "
-                            f"at most {MAX_PATH - VENV_DEPTH}): {venv}. Either enable long paths (LongPathsEnabled = 1 under "
-                            r"HKLM\SYSTEM\CurrentControlSet\Control\FileSystem; needs admin rights), or set SLOPYMEM_HOME to "
-                            "a shorter folder")
+        if not long_paths:
+            blockers += _too_long(venv, Path(cache or _uv_cache()))
     elif platform.system() != "Linux":
         blockers.append(f"the installer is Linux only; this is {platform.system()}")
     ok, msg = st.check_tools()

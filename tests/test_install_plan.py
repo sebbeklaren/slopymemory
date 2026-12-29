@@ -333,16 +333,36 @@ def test_plan_on_windows_takes_uvs_own_folders_when_told(tmp_path, quiet, as_win
     assert str(tmp_path / "cachedir") in writes and str(tmp_path / "Roaming" / "uv" / "data" / "python") in writes
 
 
-def test_plan_on_windows_blocks_a_too_long_venv_path_when_long_paths_are_off(tmp_path, quiet, as_windows, monkeypatch):
+# What e2e-windows measured below each folder (CI run 52175086858): the longest file's path, less the folder's.
+@pytest.mark.parametrize("constant, measured", [
+    ("VENV_DEPTH", 144),           # torch's dist-info licenses
+    ("UV_CACHE_DEPTH", 162),       # the same file, unpacked in uv's cache
+    ("HF_HOME_DEPTH", 172)])       # the model's code under modules\\transformers_modules
+def test_each_long_path_depth_covers_what_ci_measured_with_a_margin(constant, measured):
+    assert getattr(install_plan, constant) >= measured + 20
+
+
+@pytest.mark.parametrize("folder, constant, remedy", [
+    ("venv", "VENV_DEPTH", "SLOPYMEM_HOME"),
+    ("uv cache", "UV_CACHE_DEPTH", "UV_CACHE_DIR"),
+    ("Hugging Face folder", "HF_HOME_DEPTH", "HF_HOME")])
+def test_plan_on_windows_blocks_each_too_long_folder_when_long_paths_are_off(folder, constant, remedy, tmp_path, quiet,
+                                                                            as_windows, monkeypatch):
     monkeypatch.setattr(platform_ops, "long_paths_enabled", lambda: False)
-    fits, long = Path("/" + "a" * (259 - 160 - 1)), Path("/" + "a" * (259 - 160))
-    def blockers(venv):
-        return install_plan.plan(venv, tmp_path / "home", known=[], cache=None)["blockers"]
-    assert blockers(fits) == []
-    (b,) = blockers(long)
-    assert "LongPathsEnabled" in b and "admin" in b and "SLOPYMEM_HOME" in b
+    most = 259 - getattr(install_plan, constant)
+    fits, long = Path("/" + "a" * (most - 1)), Path("/" + "a" * most)
+
+    def plan(path):
+        at = {"venv": Path("/v"), "uv cache": Path("/u"), "Hugging Face folder": Path("/h"), folder: path}
+        monkeypatch.setenv("UV_CACHE_DIR", str(at["uv cache"]))
+        monkeypatch.setenv("HF_HOME", str(at["Hugging Face folder"]))
+        return install_plan.plan(at["venv"], tmp_path / "home", known=[], cache=None)
+    assert plan(fits)["blockers"] == []
+    (b,) = plan(long)["blockers"]
+    assert f"the {folder} is too long" in b and str(long) in b and f"at most {most}" in b
+    assert "LongPathsEnabled" in b and "admin" in b and remedy in b
     monkeypatch.setattr(platform_ops, "long_paths_enabled", lambda: True)
-    p = install_plan.plan(long, tmp_path / "home", known=[], cache=None)
+    p = plan(long)
     assert p["blockers"] == [] and p["long_paths"] is True
 
 
