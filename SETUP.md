@@ -206,10 +206,9 @@ know a release is out.
   whose CHANGELOG section starts with `Manual update:`; take that one yourself with `slopymem update`.
 - **What it never does:** add anything new to another program (no new harness registration, hook, offer line or
   PATH link; new offers wait for a manual `slopymem update`). Nothing runs on a timer or as a daemon.
-- **Backups:** before a store's server first runs newer code, its database is dumped to
-  `~/.slopymemory/backups/<store>/<old-version>.dump`, named by the version the data was last started on (the newest
-  2 are kept). A failed dump leaves that store
-  stopped, with the reason told.
+- **Backups:** before a store's server first runs on another version, newer or older, its database is dumped to
+  `~/.slopymemory/backups/<store>/<version>-<UTC time>.dump`, named by the version that last ran on the data. A backup
+  never replaces another; the newest 3 are kept. A failed dump leaves that store stopped, with the reason told.
 - **Told once:** the result is shown to you at the next session start and to the agent in its first tool reply. The
   log is `~/.slopymemory/logs/update.log`; `slopymem update --notes` shows what the last update changed.
 - **Restore a backup:** `slopymem stop <name>`, then

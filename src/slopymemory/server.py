@@ -94,25 +94,20 @@ def ensure_up(store: Store, deadline_s: float = DEADLINE_S) -> None:
                     EmbeddedPostgres(paths.embedded_pg_dir()).ensure_running()
                 except InitRefused as e:              # names the tool's reason and #postgres; the store is added here
                     raise ServerNotUp(f"store {store.name}: {e}") from e
+            # Backed up and recorded before the server runs, not once it answers: from its start on it may change the
+            # data, also when this process is killed or gives up before then.
             try:
-                if backups.needed(store):             # first start on new code: the data is copied before it can change
-                    backups.dump(store)
-                    # Recorded before the server runs, not once it answers: from its start on it may change the data, and
-                    # a start cut short there (this process killed, the server dead) must not have the next one back up
-                    # over the old data.
-                    backups.mark(store)
+                backups.before_start(store)
             except backups.BackupFailed as e:
                 raise ServerNotUp(f"store {store.name}: not started on the new code — the backup failed: {e} "
+                                  f"— see SETUP.md#update") from e
+            except backups.NotRecorded as e:
+                raise ServerNotUp(f"store {store.name}: not started — the version about to run could not be recorded: {e} "
                                   f"— see SETUP.md#update") from e
             p = spawn_detached(store)
         t0 = time.monotonic()
         while time.monotonic() - t0 < deadline_s:
             if probe(store.port):
-                if p is not None:                     # an older version, started without a backup: recorded once it works
-                    try:
-                        backups.mark(store)
-                    except backups.BackupFailed as e:
-                        raise ServerNotUp(f"store {store.name}: the server is up, but {e} — see SETUP.md#update") from e
                 return
             if p is not None and p.poll() is not None:
                 raise _died(store, p.returncode)

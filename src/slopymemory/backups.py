@@ -1,28 +1,34 @@
-"""A backup of a store's database before its server first runs newer code: a schema change in an update must
-never be the only copy of the data. `<state>/code-version` records the version the data was last started
-on; when it is absent or older than the installed one, `pg_dump` writes `<home>/backups/<store>/<that version>.dump`
-first, and the installed version is recorded before its server runs, whether or not it then comes up. A start that
-needed no backup (an older version) is recorded once its server answers."""
+"""A backup of a store's database before a server of another version runs on it: a schema change must never have the
+only copy of the data. `<state>/code-version` records the version whose server may last have touched the data, written
+before that server is started, whether or not it then comes up. When it differs from the version about to start,
+`pg_dump` first writes `<home>/backups/<store>/<recorded version>-<UTC time>.dump`: a new file each time, never over an
+older one. The newest KEEP are kept."""
 from __future__ import annotations
 
 import contextlib
 import os
+import re
 import secrets
 import shutil
 import subprocess
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import paths, platform_ops, updates
 from .store import Store
 
-KEEP = 2
+KEEP = 3          # a failed update, the step back and the step forward each add one: the first must survive the others
 STALE_PART_S = 86400                       # a `.part` this old belongs to no pg_dump still writing
 PG_ROOT = Path("/usr/lib/postgresql")      # Debian layout: one folder per installed major
 
 
 class BackupFailed(RuntimeError):
     """No dump was made; the message is the reason, one line."""
+
+
+class NotRecorded(RuntimeError):
+    """The version about to start could not be recorded; the message is the reason, one line."""
 
 
 def _file(store: Store) -> Path:
@@ -36,13 +42,26 @@ def recorded(store: Store) -> str | None:
         return None
 
 
-def needed(store: Store) -> bool:
-    """True when no start has been attempted on this version yet: no record, an unreadable one, or an older one."""
-    old = recorded(store)
-    if old is None:
-        return True
-    old_v, new_v = updates.parse(old), updates.parse(updates.installed())
-    return old_v is None or new_v is None or old_v < new_v
+def before_start(store: Store) -> None:
+    """Called under the store's start lock, just before its server is started: back up and record when the data was
+    left by another version. The installed version is read again after the backup, which takes time: a package
+    replaced meanwhile is what the server would run. BackupFailed or NotRecorded: the server must not be started."""
+    for _ in range(3):
+        version = updates.installed()
+        if recorded(store) == version:
+            return
+        made = dump(store)
+        try:
+            mark(store, version)
+        except NotRecorded:
+            # Nothing has run, so the data is as it was. Kept, one more with every retry would push out the older ones.
+            # (Unless the record is there after all: the next start will trust it and make no backup.)
+            if made is not None and recorded(store) != version:
+                with contextlib.suppress(OSError):
+                    made.unlink()
+            raise
+        prune(store)
+    raise NotRecorded("the installed version changed again and again while the backup was made; start the store again")
 
 
 def _sync(file: Path) -> None:
@@ -50,22 +69,19 @@ def _sync(file: Path) -> None:
         os.fsync(f.fileno())
 
 
-def mark(store: Store) -> None:
-    """Record the installed version, on disk when this returns. BackupFailed when it cannot be: an unrecorded start
-    would have a later one back up over this backup."""
-    if recorded(store) == updates.installed():
-        return
+def mark(store: Store, version: str | None = None) -> None:
+    """Record `version` (default: the installed one), on disk when this returns."""
     f = _file(store)
     tmp = f.with_name(f.name + ".tmp")
     try:
         f.parent.mkdir(parents=True, exist_ok=True)
-        tmp.write_text(updates.installed() + "\n", encoding="utf-8", newline="\n")
+        tmp.write_text((version or updates.installed()) + "\n", encoding="utf-8", newline="\n")
         _sync(tmp)
         platform_ops.replace_durably(tmp, f)
     except OSError as e:
         with contextlib.suppress(OSError):
             tmp.unlink(missing_ok=True)
-        raise BackupFailed(f"the version could not be recorded: {e}") from e
+        raise NotRecorded(str(e)) from e
 
 
 def _binary(store: Store) -> str:
@@ -86,13 +102,38 @@ def _binary(store: Store) -> str:
     return found
 
 
+_STAMP = re.compile(r"-(\d{8}T\d{6})Z\.dump")
+
+
+def _made(f: Path) -> float:
+    """When a dump was made: the time in its name, else (a dump from before names had one) the file's own."""
+    if m := _STAMP.search(f.name):
+        with contextlib.suppress(ValueError):
+            return datetime.strptime(m[1], "%Y%m%dT%H%M%S").replace(tzinfo=timezone.utc).timestamp()
+    return f.stat().st_mtime
+
+
+def _new_name(folder: Path, version: str | None) -> Path:
+    """Always later than every dump there, so a clock that stepped back neither names one twice nor has the newest
+    dump removed as the oldest."""
+    at = max([int(time.time()), *(int(_made(f)) + 1 for f in folder.glob("*.dump"))])
+    left_by = version if version and re.fullmatch(r"[\w.+-]{1,64}", version) else "unknown"
+    return folder / f"{left_by}-{datetime.fromtimestamp(at, timezone.utc):%Y%m%dT%H%M%S}Z.dump"
+
+
+def prune(store: Store) -> None:
+    """Remove all but the newest KEEP dumps."""
+    for old in sorted((paths.home() / "backups" / store.name).glob("*.dump"), key=_made, reverse=True)[KEEP:]:
+        with contextlib.suppress(OSError):
+            old.unlink()
+
+
 def dump(store: Store, run=subprocess.run) -> Path:
-    """Dump the store's database; keep the newest KEEP dumps. Raises BackupFailed, leaving no partial file."""
+    """Dump the store's database into a new file. Raises BackupFailed, leaving no partial file."""
     exe = _binary(store)
     folder = paths.home() / "backups" / store.name
-    final = folder / f"{recorded(store) or 'unknown'}.dump"
     # a name of its own: a launcher killed alone leaves its pg_dump writing while the next one starts another
-    tmp = final.with_name(f"{final.name}.{secrets.token_hex(4)}.part")
+    tmp = folder / f"{secrets.token_hex(8)}.part"
     try:
         folder.mkdir(parents=True, exist_ok=True)
         for left in folder.glob("*.part"):
@@ -107,6 +148,7 @@ def dump(store: Store, run=subprocess.run) -> Path:
             lines = (r.stderr or "").strip().splitlines()
             raise BackupFailed(lines[0] if lines else f"pg_dump exited with code {r.returncode}")
         _sync(tmp)
+        final = _new_name(folder, recorded(store))
         platform_ops.replace_durably(tmp, final)
     except subprocess.TimeoutExpired:
         raise BackupFailed("pg_dump did not finish within 600 s") from None
@@ -114,6 +156,4 @@ def dump(store: Store, run=subprocess.run) -> Path:
         raise BackupFailed(f"pg_dump could not run or its file could not be kept: {e}") from e
     finally:
         tmp.unlink(missing_ok=True)
-    for old in sorted(folder.glob("*.dump"), key=lambda f: f.stat().st_mtime, reverse=True)[KEEP:]:
-        old.unlink(missing_ok=True)
     return final
