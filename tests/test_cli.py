@@ -298,3 +298,33 @@ def test_scan_store_names_an_embedded_postgres_that_is_down(tmp_home, tmp_path, 
     fake_pg.running = False
     code, out = run(["scan-store", "proj"])
     assert code == 1 and "embedded Postgres is not running" in out and "slopymem start proj" in out and "SETUP.md#postgres" in out
+
+
+def test_start_mends_the_scheduled_tasks_of_a_store_that_is_already_up(tmp_home, tmp_path, fake_pg, monkeypatch):
+    """The doctor's fix for a missing or broken task is `slopymem start <store>`: it has to work while the server is up."""
+    Store(name="a", dialect="coding", port=8780, database="a_db", postgres="embedded").save()
+    Store(name="b", dialect="coding", port=8781, database="b_db", postgres="system").save()
+    monkeypatch.setattr(cli.srv, "ensure_up", lambda st: None)
+    asked = []
+    monkeypatch.setattr(cli.platform_ops, "repair_task", lambda home, purpose: (
+        asked.append((home, purpose)), "the task postgres is missing: registered again" if purpose == "postgres" else None)[1])
+    code, out = run(["start", "a"])
+    assert code == 0 and "a up on port 8780" in out and "registered again" in out
+    assert asked == [(tmp_home, "store-a"), (tmp_home, "postgres")]
+    asked.clear(); run(["start", "b"])
+    assert asked == [(tmp_home, "store-b")]
+
+
+def test_remove_deletes_the_store_s_scheduled_task_and_says_when_it_cannot(tmp_home, tmp_path, fake_pg, monkeypatch):
+    for name in ("a", "b"):
+        d = tmp_path / name; d.mkdir(); monkeypatch.chdir(d); run(["init", "--yes"])
+    asked = []
+    monkeypatch.setattr(cli.platform_ops, "remove_task", lambda home, purpose: (asked.append((home, purpose)), "\\slopymemory\\x-store-a")[1])
+    code, out = run(["remove", "a"], stdin="y\na\n")
+    assert code == 0 and asked == [(tmp_home, "store-a")] and "removed the Scheduled Task" in out
+
+    def refuse(home, purpose):
+        raise OSError("Scheduled Task not deleted: Access is denied.")
+    monkeypatch.setattr(cli.platform_ops, "remove_task", refuse)
+    code, out = run(["remove", "b"], stdin="y\nb\n")
+    assert code == 1 and "Access is denied." in out and not Store.exists("b") and Registry.load().links == []

@@ -682,3 +682,9 @@ def test_an_append_only_open_beside_another_writer_s_handle(tmp_path, holder):
     finally:
         close()
     assert log.read_bytes() == b"x\ny\n"
+
+
+@pytest.fixture(autouse=True)
+def _windows_flag_names(monkeypatch):
+    """The Windows branches run here with IS_WINDOWS patched: Linux's subprocess lacks the flag they name."""
+    monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)

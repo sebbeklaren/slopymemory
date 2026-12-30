@@ -32,6 +32,8 @@ def windows(monkeypatch, tmp_path):
     monkeypatch.setattr(platform_ops, "restrict_to_owner", lambda folder: Path(folder).mkdir(parents=True, exist_ok=True))
     if not platform_ops.sys.platform == "win32":         # its Windows branch needs _winapi; the real one is tested apart
         monkeypatch.setattr(platform_ops, "open_append", lambda path: open(path, "ab"))
+    monkeypatch.setattr(platform_ops, "_scheduler_state", lambda: "running", raising=False)
+    monkeypatch.setattr(platform_ops, "_task_start_failed", {}, raising=False)
     scripts = tmp_path / "venv" / "Scripts"
     scripts.mkdir(parents=True)
     (scripts / "pythonw.exe").write_bytes(b"")
@@ -43,12 +45,18 @@ class FakeSchtasks:
     """Stands in for schtasks.exe: records each call, keeps the registered tasks, and on /Run does what the starter
     would (reads the request, writes the result) unless told the task never starts."""
 
-    def __init__(self, *, create_rc=0, run_rc=0, starts=True, pid=4242, returncode=None, listing=""):
+    def __init__(self, *, create_rc=0, run_rc=0, starts=True, pid=4242, returncode=None, listing="",
+                 answers_in="utf-8", list_rc=0):
         self.calls, self.tasks, self.xml = [], {}, {}
         self.create_rc, self.run_rc, self.starts, self.pid, self.returncode = create_rc, run_rc, starts, pid, returncode
-        self.listing = listing
+        self.listing, self.answers_in, self.list_rc = listing, answers_in, list_rc
+        self.folder_cleanups = []
 
     def __call__(self, args, **kw):
+        assert kw.get("creationflags", 0) & 0x08000000, f"a helper program without CREATE_NO_WINDOW: {args}"
+        if args[0].lower().endswith("powershell.exe"):             # removes our folder when it is empty
+            self.folder_cleanups.append(args)
+            return subprocess.CompletedProcess(args, 0, b"", b"")
         self.calls.append((args, kw))
         assert args[0].lower().endswith(r"system32\schtasks.exe") and not kw.get("shell")
         verb = args[1]
@@ -74,12 +82,21 @@ class FakeSchtasks:
         if verb == "/Query":
             if "/TN" in args:
                 name = args[args.index("/TN") + 1]
+                if name.endswith("\\"):                              # a folder: its tasks, as the whole listing gives them
+                    rows = "".join(l for l in self.listing.splitlines(True) if l.lower().startswith('"' + name.lower()))
+                    if self.list_rc or not rows:
+                        return subprocess.CompletedProcess(args, 1, b"", b"ERROR: The system cannot find the file specified.\r\n")
+                    return subprocess.CompletedProcess(args, 0, rows.encode(), b"")
                 if name not in self.tasks:
                     return subprocess.CompletedProcess(args, 1, b"", b"ERROR: The system cannot find the file specified.\r\n")
-                return subprocess.CompletedProcess(args, 0, self.tasks[name].encode("utf-16"), b"")
+                return subprocess.CompletedProcess(args, 0, self.tasks[name].encode(self.answers_in, errors="replace"), b"")
+            if self.list_rc:
+                return subprocess.CompletedProcess(args, self.list_rc, b"", b"ERROR: The task image is corrupt.\r\n")
             return subprocess.CompletedProcess(args, 0, self.listing.encode(), b"")
         if verb == "/Delete":
-            self.tasks.pop(args[args.index("/TN") + 1], None)
+            name = args[args.index("/TN") + 1]
+            if self.tasks.pop(name, None) is None and name.lower() not in self.listing.lower():
+                return subprocess.CompletedProcess(args, 1, b"", b"ERROR: The system cannot find the file specified.\r\n")
             return subprocess.CompletedProcess(args, 0, b"SUCCESS\r\n", b"")
         raise AssertionError(f"unexpected schtasks call {args}")
 
@@ -192,7 +209,7 @@ def test_the_request_the_starter_reads_carries_the_command_env_cwd_log_and_port(
     monkeypatch.setattr(platform_ops.subprocess, "run", run)
     log = tmp_path / "s.log"
     platform_ops.popen_outside_session(tmp_path / "home", "store-repo", ["srv"], env={"A": "Å"}, cwd=tmp_path,
-                                       log=log, ready_port=8765, wait_s=60)
+                                       log=log, ready_port=8765, wait_s=60, keep_env=("A",))
     request, = requests
     assert request["args"] == ["srv"] and request["env"] == {"A": "Å"} and request["cwd"] == str(tmp_path)
     assert request["stdout"] == str(log) and request["stderr"] is None and request["ready_port"] == 8765 and request["wait_s"] == 60
@@ -271,6 +288,7 @@ def test_running_a_tool_falls_back_to_a_plain_run_when_the_task_cannot_be_used(t
         if args[0].lower().endswith("schtasks.exe"):
             return fake(args, **kw)
         plain.append(args)
+        assert kw["creationflags"] & 0x08000000
         kw["stdout"].write(b"ok")
         return subprocess.CompletedProcess(args, 0)
 
@@ -321,13 +339,13 @@ def test_a_task_problem_names_a_missing_and_a_stale_task_and_none_for_ours(tmp_p
     home = tmp_path / "home"
     fake = FakeSchtasks()
     monkeypatch.setattr(platform_ops.subprocess, "run", fake)
-    assert "missing" in platform_ops.task_problem(home, "store-repo")
+    assert "missing" in platform_ops.task_problem(home, "store-repo").what
     platform_ops.popen_outside_session(home, "store-repo", ["srv"], env={}, cwd=tmp_path, log=tmp_path / "s.log",
                                        ready_port=1, wait_s=5)
     assert platform_ops.task_problem(home, "store-repo") is None
     name = platform_ops.task_name(home, "store-repo")
     fake.tasks[name] = fake.tasks[name].replace("pythonw.exe", "pythonw-old.exe")
-    assert "pythonw-old.exe" in platform_ops.task_problem(home, "store-repo")
+    assert "pythonw-old.exe" in platform_ops.task_problem(home, "store-repo").what
 
 
 def test_a_task_problem_is_none_on_linux(tmp_path, monkeypatch):
@@ -360,8 +378,8 @@ def test_the_starter_runs_the_command_waits_for_its_exit_and_records_its_code(tm
 
 
 def test_the_starter_leaves_once_the_port_answers_and_the_server_keeps_running(tmp_path, free_port):
-    code = (f"import socket, time; s = socket.socket(); s.bind(('127.0.0.1', {free_port})); s.listen(); "
-            f"time.sleep(30)")
+    code = (f"import http.server as h; "
+            f"h.HTTPServer(('127.0.0.1', {free_port}), h.SimpleHTTPRequestHandler).serve_forever()")
     f = _request(tmp_path, [sys.executable, "-c", code], ready_port=free_port)
     t0 = time.monotonic()
     assert task_start.main([str(f)]) == 0
@@ -460,3 +478,313 @@ def test_a_start_line_that_cannot_be_written_append_only_is_written_plainly_and_
     rc, _, _ = platform_ops.run_outside_session(tmp_path / "home", "postgres", ["pg_ctl", "start"], timeout=5,
                                                 note_log=note)
     assert rc == 0 and not note.exists()
+
+
+# -- faults a review found: encodings, the request file, repair, removal ------------------------------------------
+
+def _start(tmp_path, home=None, purpose="store-repo", popen=None, **kw):
+    return platform_ops.popen_outside_session(home or tmp_path / "home", purpose, ["srv"],
+                                              **{"env": {}, "cwd": tmp_path, "log": tmp_path / "s.log", "ready_port": 1,
+                                                 "wait_s": 60, "popen": popen or _popen_recording([]), **kw})
+
+
+@pytest.mark.parametrize("answers_in, oem", [("utf-8", 437), ("utf-16", 437), ("cp850", 850), ("cp437", 437)])
+def test_a_healthy_task_under_a_non_ascii_home_has_no_problem_in_any_encoding_schtasks_answers_in(
+        tmp_path, windows, monkeypatch, answers_in, oem):
+    """CI: under `...\\Åsa` schtasks answered UTF-8 without a BOM, read as code page 437 it said `├àsa`, and the doctor
+    called a healthy task broken. A console in the OEM code page may answer in that one."""
+    scripts = tmp_path / "Åsa" / "Scripts"; scripts.mkdir(parents=True); (scripts / "pythonw.exe").write_bytes(b"")
+    monkeypatch.setattr(platform_ops.sys, "executable", str(scripts / "python.exe"))
+    monkeypatch.setattr(platform_ops, "_oem_codepage", lambda: oem)
+    monkeypatch.setattr(platform_ops.subprocess, "run", FakeSchtasks(answers_in=answers_in))
+    _start(tmp_path, tmp_path / "Åsa")
+    assert platform_ops.task_problem(tmp_path / "Åsa", "store-repo") is None
+
+
+def test_letters_the_console_s_code_page_lacks_do_not_make_a_healthy_task_broken(tmp_path, windows, monkeypatch):
+    home = tmp_path / "Жанна"
+    scripts = home / "Scripts"; scripts.mkdir(parents=True); (scripts / "pythonw.exe").write_bytes(b"")
+    monkeypatch.setattr(platform_ops.sys, "executable", str(scripts / "python.exe"))
+    monkeypatch.setattr(platform_ops, "_oem_codepage", lambda: 850)
+    fake = FakeSchtasks(answers_in="cp850")                          # every Cyrillic letter comes back as `?`
+    monkeypatch.setattr(platform_ops.subprocess, "run", fake)
+    _start(tmp_path, home)
+    assert platform_ops.task_problem(home, "store-repo") is None
+    name = platform_ops.task_name(home, "store-repo")
+    fake.tasks[name] = fake.tasks[name].replace("Scripts", "Old")    # the ASCII part still has to be ours
+    assert "runs" in platform_ops.task_problem(home, "store-repo").what
+
+
+def test_a_broken_task_is_registered_again_without_running_it(tmp_path, windows, monkeypatch):
+    home, fake = tmp_path / "home", FakeSchtasks()
+    monkeypatch.setattr(platform_ops.subprocess, "run", fake)
+    assert "registered again" in platform_ops.repair_task(home, "postgres")
+    assert platform_ops.task_problem(home, "postgres") is None and platform_ops.repair_task(home, "postgres") is None
+    assert "/Run" not in fake.verbs() and not list((home / "run").iterdir())
+    fake.tasks.clear(); fake.create_rc = 1
+    assert "Access is denied" in platform_ops.repair_task(home, "postgres")          # said, not raised
+
+
+def test_the_request_is_written_last_and_none_is_there_while_the_task_is_registered(tmp_path, windows, monkeypatch):
+    fake, seen = FakeSchtasks(), {}
+    run_dir = tmp_path / "home" / "run"
+
+    def run(args, **kw):
+        seen[args[1]] = sorted(f.name for f in run_dir.glob("*.request.json*"))
+        return fake(args, **kw)
+
+    monkeypatch.setattr(platform_ops.subprocess, "run", run)
+    _start(tmp_path)
+    assert seen == {"/Create": [], "/Run": ["store-repo.request.json"]}
+
+
+def test_a_request_that_cannot_be_put_in_place_leaves_nothing_behind(tmp_path, windows, monkeypatch):
+    monkeypatch.setattr(platform_ops.subprocess, "run", FakeSchtasks())
+
+    def refuse(src, dst):
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(platform_ops.os, "replace", refuse)
+    assert _start(tmp_path).pid == 777                               # started directly
+    assert not list((tmp_path / "home" / "run").glob("*request*"))
+
+
+def test_a_start_sweeps_left_requests_but_not_another_start_s_fresh_one(tmp_path, windows, monkeypatch):
+    monkeypatch.setattr(platform_ops.subprocess, "run", FakeSchtasks())
+    run_dir = tmp_path / "home" / "run"; run_dir.mkdir(parents=True)
+    old = time.time() - 3600
+    for name, age in (("store-repo.request.json.tmp", None), ("store-gone.request.json", old), ("postgres.request.json", None)):
+        (run_dir / name).write_text("{}")
+        if age:
+            platform_ops.os.utime(run_dir / name, (age, age))
+    assert [f.name for f in platform_ops.leftover_requests(tmp_path / "home")] == ["store-gone.request.json"]
+    _start(tmp_path)
+    assert [f.name for f in run_dir.glob("*request*")] == ["postgres.request.json"]
+    platform_ops.sweep_requests(tmp_path / "home")                   # uninstall: every one
+    assert not list(run_dir.glob("*request*"))
+
+
+def test_the_run_folder_is_restricted_at_every_start_and_no_request_is_written_when_it_cannot_be(
+        tmp_path, windows, monkeypatch):
+    fake = FakeSchtasks()
+    monkeypatch.setattr(platform_ops.subprocess, "run", fake)
+    (tmp_path / "home" / "run").mkdir(parents=True)                  # made by a start whose icacls failed
+
+    def refuse(folder):
+        raise OSError(f"cannot restrict {folder} to its owner: icacls exited 5")
+
+    monkeypatch.setattr(platform_ops, "restrict_to_owner", refuse)
+    assert _start(tmp_path).pid == 777 and "/Run" not in fake.verbs()
+    assert "icacls exited 5" in (tmp_path / "s.log").read_text(encoding="utf-8")
+    assert not list((tmp_path / "home" / "run").iterdir())
+
+
+def _request_env(tmp_path, monkeypatch, start):
+    fake, seen = FakeSchtasks(returncode=0), []
+
+    def run(args, **kw):
+        if args[1] == "/Run":
+            request = json.loads(Path(_arguments(fake.tasks[args[3]])[-1]).read_text(encoding="utf-8"))
+            seen.append(request["env"])
+            if request["stderr"]:
+                Path(request["stdout"]).write_bytes(b""); Path(request["stderr"]).write_bytes(b"")
+        return fake(args, **kw)
+
+    monkeypatch.setattr(platform_ops.subprocess, "run", run)
+    start()
+    return seen[0]
+
+
+def test_the_request_holds_only_what_the_server_reads_not_the_session_s_keys(tmp_path, windows, monkeypatch):
+    env = {"Path": "p", "SYSTEMROOT": "r", "USERPROFILE": "u", "HF_HOME": "h", "HTTPS_PROXY": "x", "AM_DEFAULT_K": "5",
+           "SLOPYMEM_HOME": "s", "PGPASSWORD": "needed by libpq", "OMP_NUM_THREADS": "4", "MINE": "from store.toml",
+           "ANTHROPIC_API_KEY": "k", "GITHUB_TOKEN": "k", "HF_TOKEN": "k", "AWS_SECRET_ACCESS_KEY": "k", "EXTRA": "asked for"}
+    monkeypatch.setenv("SLOPYMEM_SERVER_ENV", "EXTRA, NOT_SET")
+    got = _request_env(tmp_path, monkeypatch, lambda: _start(tmp_path, env=env, keep_env=("MINE",)))
+    assert set(env) - set(got) == {"ANTHROPIC_API_KEY", "GITHUB_TOKEN", "HF_TOKEN", "AWS_SECRET_ACCESS_KEY"}
+
+
+def test_postgres_s_request_holds_the_system_s_variables_alone(tmp_path, windows, monkeypatch):
+    for name in ("ANTHROPIC_API_KEY", "PGPASSWORD", "AM_DEFAULT_K"):
+        monkeypatch.setenv(name, "k")
+    got = _request_env(tmp_path, monkeypatch, lambda: platform_ops.run_outside_session(
+        tmp_path / "home", "postgres", ["pg_ctl"], timeout=5, note_log=tmp_path / "pg.log"))
+    assert "PATH" in {k.upper() for k in got} and not {"ANTHROPIC_API_KEY", "PGPASSWORD", "AM_DEFAULT_K"} & set(got)
+
+
+def test_a_direct_start_keeps_the_whole_environment(tmp_path, windows, monkeypatch):
+    monkeypatch.setattr(platform_ops.subprocess, "run", FakeSchtasks(create_rc=1))
+    seen = []
+    _start(tmp_path, env={"ANY": "1"}, popen=_popen_recording(seen))
+    assert seen[0][1]["env"] == {"ANY": "1"}                         # nothing goes to disk there
+
+
+def test_a_request_the_starter_took_is_waited_for_and_the_program_is_not_started_twice(tmp_path, windows, monkeypatch):
+    import threading
+    fake = FakeSchtasks(starts=False)
+
+    def run(args, **kw):
+        done = fake(args, **kw)
+        if args[1] == "/Run":
+            request_file = Path(_arguments(fake.tasks[args[3]])[-1])
+            request = json.loads(request_file.read_text(encoding="utf-8"))
+            request_file.unlink()                                    # taken; the word comes after TASK_START_S
+            threading.Timer(0.8, lambda: Path(request["result"]).write_text(
+                json.dumps({"nonce": request["nonce"], "pid": 4242, "returncode": None, "done": False}))).start()
+        return done
+
+    monkeypatch.setattr(platform_ops.subprocess, "run", run)
+    monkeypatch.setattr(platform_ops, "TASK_START_S", 0.2)
+    p = _start(tmp_path, popen=lambda *a, **k: pytest.fail("started a second time"))
+    assert p.pid == 4242
+
+
+def test_a_starter_that_took_the_request_and_says_nothing_is_not_waited_for_forever(tmp_path, windows, monkeypatch):
+    fake = FakeSchtasks(starts=False)
+
+    def run(args, **kw):
+        done = fake(args, **kw)
+        if args[1] == "/Run":
+            Path(_arguments(fake.tasks[args[3]])[-1]).unlink()
+        return done
+
+    monkeypatch.setattr(platform_ops.subprocess, "run", run)
+    monkeypatch.setattr(platform_ops, "TASK_START_S", 0.2)
+    monkeypatch.setattr(platform_ops, "TASK_TAKEN_S", 0.2, raising=False)
+    assert _start(tmp_path).pid == 777
+    assert "took the request" in (tmp_path / "s.log").read_text(encoding="utf-8")
+
+
+def test_a_task_that_never_starts_names_the_cause_and_is_not_waited_for_again(tmp_path, windows, monkeypatch):
+    fake = FakeSchtasks(starts=False)
+    monkeypatch.setattr(platform_ops.subprocess, "run", fake)
+    monkeypatch.setattr(platform_ops, "TASK_START_S", 0.2)
+    _start(tmp_path, purpose="store-a")
+    assert "logged on" in (tmp_path / "s.log").read_text(encoding="utf-8")
+    _start(tmp_path, purpose="store-b", log=tmp_path / "b.log")
+    assert fake.verbs().count("/Run") == 1 and "not tried again" in (tmp_path / "b.log").read_text(encoding="utf-8")
+    _start(tmp_path, tmp_path / "other")                             # another home is tried
+    assert fake.verbs().count("/Run") == 2
+
+
+def test_a_stopped_task_scheduler_is_not_called_a_missing_task(tmp_path, windows, monkeypatch):
+    fake = FakeSchtasks()
+    monkeypatch.setattr(platform_ops.subprocess, "run", fake)
+    missing = platform_ops.task_problem(tmp_path, "store-a")
+    assert "missing" in missing.what and missing.startable
+    monkeypatch.setattr(platform_ops, "_scheduler_state", lambda: "stopped")
+    stopped = platform_ops.task_problem(tmp_path, "store-a")
+    assert "missing" not in stopped.what and "service" in stopped.what and not stopped.startable
+    platform_ops.repair_task(tmp_path, "store-a")
+    assert "/Create" not in fake.verbs()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the real service")
+def test_the_task_scheduler_service_reads_as_running():
+    assert platform_ops._scheduler_state() == "running"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the real console")
+def test_a_helper_program_has_no_console_window():
+    code = "import ctypes; k = ctypes.windll.kernel32; k.GetConsoleWindow.restype = ctypes.c_void_p; print(k.GetConsoleWindow())"
+    assert platform_ops._tool([sys.executable, "-c", code], timeout=30).stdout.strip() == b"None"
+
+
+def test_removing_one_store_s_task_leaves_the_others(tmp_path, windows, monkeypatch):
+    fake = FakeSchtasks()
+    monkeypatch.setattr(platform_ops.subprocess, "run", fake)
+    for purpose in ("store-a", "store-b"):
+        _start(tmp_path, purpose=purpose)
+    home = tmp_path / "home"
+    assert platform_ops.remove_task(home, "store-a") == platform_ops.task_name(home, "store-a")
+    assert list(fake.tasks) == [platform_ops.task_name(home, "store-b")] and not list((home / "run").glob("store-a.*"))
+    assert platform_ops.remove_task(home, "store-a") is None         # not there: nothing to do
+    assert fake.folder_cleanups
+
+
+def test_the_listing_asks_for_our_folder_not_every_task_on_the_machine(tmp_path, windows, monkeypatch):
+    name = platform_ops.task_name(tmp_path, "postgres")
+    fake = FakeSchtasks(listing=f'"{name}","N/A","Ready"\r\n')
+    monkeypatch.setattr(platform_ops.subprocess, "run", fake)
+    assert platform_ops.list_tasks(tmp_path) == [name]
+    assert [a[1:] for a, _ in fake.calls] == [["/Query", "/TN", "\\slopymemory\\", "/FO", "CSV", "/NH"]]
+
+
+def test_a_failed_listing_still_removes_the_tasks_whose_names_can_be_told(tmp_path, windows, monkeypatch):
+    fake = FakeSchtasks()
+    monkeypatch.setattr(platform_ops.subprocess, "run", fake)
+    _start(tmp_path, purpose="store-a"); _start(tmp_path, purpose="postgres")
+    fake.list_rc, home = 1, tmp_path / "home"
+    assert len(platform_ops.remove_tasks(home, ["store-a", "postgres"])) == 2 and not fake.tasks
+    with pytest.raises(OSError) as e:                                # it may be there or not: said by name
+        platform_ops.remove_tasks(home, ["store-b"])
+    assert f'schtasks /Delete /TN "{platform_ops.task_name(home, "store-b")}" /F' in str(e.value)
+    assert "image is corrupt" in str(e.value)
+
+
+def test_our_empty_folder_goes_with_the_last_task(tmp_path, windows, monkeypatch):
+    fake = FakeSchtasks(listing=f'"{platform_ops.task_name(tmp_path, "postgres")}","N/A","Ready"\r\n')
+    monkeypatch.setattr(platform_ops.subprocess, "run", fake)
+    platform_ops.remove_tasks(tmp_path)
+    (args,) = fake.folder_cleanups
+    assert "GetTasks(1).Count -eq 0" in args[-1] and "DeleteFolder('slopymemory'" in args[-1]      # only when empty
+
+
+def test_a_line_with_a_lone_surrogate_never_stops_a_start(tmp_path):
+    platform_ops._note(tmp_path / "s.log", "bad \udce5 name")
+    assert "bad ? name" in (tmp_path / "s.log").read_text(encoding="utf-8")
+
+
+def test_a_locked_leftover_output_does_not_stop_postgres_s_start(tmp_path, windows, monkeypatch):
+    fake = FakeSchtasks(returncode=0)
+
+    def run(args, **kw):
+        if args[1] == "/Run":
+            request = json.loads(Path(_arguments(fake.tasks[args[3]])[-1]).read_text(encoding="utf-8"))
+            Path(request["stdout"]).write_bytes(b"ok"); Path(request["stderr"]).write_bytes(b"")
+        return fake(args, **kw)
+
+    monkeypatch.setattr(platform_ops.subprocess, "run", run)
+    run_dir = tmp_path / "home" / "run"; run_dir.mkdir(parents=True)
+    for name in ("postgres.out", "postgres.old.out"):
+        (run_dir / name).write_bytes(b"an earlier start's")
+    real = Path.unlink
+
+    def unlink(self, *a, **k):
+        if self.read_bytes().startswith(b"an earlier") if self.exists() else False:
+            raise PermissionError(13, "used by another process")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    rc, out, _ = platform_ops.run_outside_session(tmp_path / "home", "postgres", ["pg_ctl"], timeout=5,
+                                                  note_log=tmp_path / "pg.log")
+    assert (rc, out) == (0, b"ok") and "through the Scheduled Task" in (tmp_path / "pg.log").read_text(encoding="utf-8")
+
+
+def test_a_task_xml_that_cannot_be_deleted_does_not_start_the_program_twice(tmp_path, windows, monkeypatch):
+    monkeypatch.setattr(platform_ops.subprocess, "run", FakeSchtasks())
+    real = Path.unlink
+
+    def unlink(self, *a, **k):
+        if self.name.endswith(".xml"):
+            raise PermissionError(13, "used by another process")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    assert _start(tmp_path, popen=lambda *a, **k: pytest.fail("started a second time")).pid == 4242
+
+
+def test_the_starter_keeps_watching_when_something_that_is_not_http_holds_the_port(tmp_path):
+    """The server then dies on its bind: its exit code must reach the starting side, which also asks over HTTP."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0)); s.listen()
+        f = _request(tmp_path, [sys.executable, "-c", "import time; time.sleep(1.5); raise SystemExit(7)"],
+                     ready_port=s.getsockname()[1])
+        assert task_start.main([str(f)]) == 0
+    assert _result(tmp_path)["returncode"] == 7
+
+
+def test_a_home_whose_path_cannot_be_encoded_starts_directly_and_never_raises(tmp_path, windows, monkeypatch):
+    monkeypatch.setattr(platform_ops.subprocess, "run", FakeSchtasks())
+    assert _start(tmp_path, tmp_path / "bad \udce5 home").pid == 777
+    assert "its definition cannot be written" in (tmp_path / "s.log").read_text(encoding="utf-8")

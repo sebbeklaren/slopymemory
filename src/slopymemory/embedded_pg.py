@@ -180,7 +180,8 @@ class EmbeddedPostgres:
             else:
                 with tempfile.TemporaryFile() as o, tempfile.TemporaryFile() as e:
                     code = subprocess.run([program(tool), *args], stdin=subprocess.DEVNULL,
-                                          stdout=o, stderr=e, timeout=timeout).returncode
+                                          stdout=o, stderr=e, timeout=timeout,
+                                          **platform_ops.no_window_kwargs()).returncode
                     stdout, stderr = _text(o), _text(e)
         except subprocess.TimeoutExpired as e:
             raise InitRefused(f"{tool} did not finish within {timeout:g} s — log: {self.log_file()} — see SETUP.md#postgres") from e
@@ -302,7 +303,8 @@ class EmbeddedPostgres:
         if (reason := unavailable_reason()) is not None:
             raise InitRefused(f"{reason} — see SETUP.md#postgres")
         result = subprocess.run([program("pg_ctl"), "-D", str(self.pgdata), "status"],
-                                capture_output=True, stdin=subprocess.DEVNULL, timeout=30)      # starts nothing: pipes are safe
+                                capture_output=True, stdin=subprocess.DEVNULL, timeout=30,      # starts nothing: pipes are safe
+                                **platform_ops.no_window_kwargs())
         if result.returncode == 0:
             return True
         if result.returncode == 3:
@@ -392,7 +394,7 @@ class EmbeddedPostgres:
         if (reason := unavailable_reason()) is not None:
             return f"embedded Postgres: unavailable — {reason}"
         version = _decode(subprocess.run([program("postgres"), "--version"], capture_output=True,
-                                         stdin=subprocess.DEVNULL).stdout).strip() or "PostgreSQL (version unknown)"
+                                         stdin=subprocess.DEVNULL, **platform_ops.no_window_kwargs()).stdout).strip() or "PostgreSQL (version unknown)"
         version = version.replace("postgres (PostgreSQL)", "PostgreSQL")
         if self.is_running():
             row = self._one("select default_version from pg_available_extensions where name = 'vector'")

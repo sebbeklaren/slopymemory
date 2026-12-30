@@ -268,7 +268,7 @@ jobs:
         run: |
           function Sids($t) { (Get-Acl -LiteralPath $t).Access | ForEach-Object { "$($_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value) inherited=$($_.IsInherited)" } }
           function Assert-OwnerOnly($h) {
-            foreach ($t in @($h, "$h\pg-password", "$h\pg", "$h\pg\pg_hba.conf")) {
+            foreach ($t in @($h, "$h\pg-password", "$h\pg", "$h\pg\pg_hba.conf", "$h\run")) {
               $s = @(Sids $t); Write-Output "after  ${t}: $($s -join '; ')"
               if ($s -match '^(S-1-1-0|S-1-5-11|S-1-5-32-545) ') { Write-Output "FAIL: others can reach $t"; exit 1 }
             }
@@ -291,7 +291,10 @@ jobs:
           if ($LASTEXITCODE -or "$out" -ne "proj: stopped") { exit 1 }
           $out = & $env:VPY -c "from slopymemory import paths; from slopymemory.embedded_pg import EmbeddedPostgres as E; print('embedded Postgres stopped:', E(paths.embedded_pg_dir()).stop())"; $out
           if ($LASTEXITCODE -or "$out" -ne "embedded Postgres stopped: True") { exit 1 }
+          $env:CI_FAKE_API_KEY = "not-for-the-server"       # the session's own: it must not reach the request file
           & $env:VSM start proj
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $env:VPY -c "import sys; from slopymemory import platform_ops as p; from slopymemory.store import Store; e = p.environ(p.port_owner(Store.load('proj').port)); ok = 'AM_MCP_PORT=' in e and 'CI_FAKE_API_KEY' not in e; print('the server has its own settings and not the session key:', ok); sys.exit(not ok)"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $env:VPY scripts\e2e_stdio.py --project "$env:RUNNER_TEMP\proj" --retrieve-only
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -307,7 +310,26 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $env:VPY scripts\e2e_stdio.py --project "$env:RUNNER_TEMP\proj" --retrieve-only
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: uninstall's own step removes this home's Scheduled Tasks, and only these
+      - name: the doctor finds the Scheduled Tasks healthy, and `slopymem start` makes deleted ones again under a running server
+        run: |
+          function Servers { @(& $env:VSM doctor | Select-String -Pattern '^(ok|WARN|FAIL) +servers').Line }
+          function Pids { & $env:VPY -c "from slopymemory import paths, platform_ops as p; from slopymemory.store import Store; print(p.port_owner(Store.load('proj').port), p.port_owner(int((paths.home() / 'pg-port').read_text())))" }
+          $s = Servers; Write-Output "healthy: $s"
+          if ("$s" -notmatch '^ok ') { Write-Output "FAIL: the doctor warns of healthy tasks"; exit 1 }
+          $before = Pids
+          $names = @(& $env:VPY -c "from slopymemory import paths, platform_ops as p; print('\n'.join(p.list_tasks(paths.home())))")
+          foreach ($n in $names) { schtasks.exe /Delete /TN $n /F }
+          $s = Servers; Write-Output "deleted: $s"
+          if ("$s" -notmatch '^WARN ' -or ([regex]::Matches("$s", 'is missing')).Count -ne 2) { Write-Output "FAIL: the doctor does not name both missing tasks"; exit 1 }
+          & $env:VSM start proj
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $s = Servers; Write-Output "made again: $s"
+          if ("$s" -notmatch '^ok ') { Write-Output "FAIL: start did not make the tasks again"; exit 1 }
+          $after = Pids; Write-Output "server and Postgres pids: $before, then $after"
+          if ("$before" -ne "$after") { Write-Output "FAIL: something was restarted"; exit 1 }
+          $left = @(Get-ChildItem -LiteralPath "$env:SLOPYMEM_HOME\run" -Filter "*.request.json*")
+          if ($left) { Write-Output "FAIL: a start request was left: $left"; exit 1 }
+      - name: uninstall's own step removes this home's Scheduled Tasks, and only these; our empty folder goes with the last
         run: |
           $py = @'
           import sys
@@ -317,10 +339,17 @@ jobs:
           server.stop(Store.load("proj")); EmbeddedPostgres(paths.embedded_pg_dir()).stop()
           removed = platform_ops.remove_tasks(paths.home())
           print("removed:", removed, "| left:", platform_ops.list_tasks(paths.home()))
-          sys.exit(0 if len(removed) == 2 and not platform_ops.list_tasks(paths.home()) else 1)
+          other = platform_ops.list_tasks("C:\\slopy outside \u00d6")
+          print("the other home's, still there:", other)
+          ok = len(removed) == 2 and not platform_ops.list_tasks(paths.home()) and len(other) == 1
+          platform_ops.remove_tasks("C:\\slopy outside \u00d6")
+          sys.exit(0 if ok else 1)
           '@
           $py | & $env:VPY -
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $s = New-Object -ComObject Schedule.Service; $s.Connect()
+          $folders = @($s.GetFolder('\').GetFolders(0) | ForEach-Object { $_.Name }); Write-Output "Task Scheduler folders: $folders"
+          if ($folders -contains 'slopymemory') { Write-Output "FAIL: our empty folder was left"; exit 1 }
       - name: the password is in no log
         run: |
           & $env:VPY -c "import os, sys; from pathlib import Path; h = Path(os.environ['SLOPYMEM_HOME']); pw = (h / 'pg-password').read_text().strip().rsplit(':', 1)[1]; hits = [str(f) for f in h.rglob('*') if f.is_file() and f.name != 'pg-password' and (f.suffix in ('.log', '.jsonl') or f.name == 'log') and pw in f.read_text(errors='replace')]; print('files holding the password:', hits or 'none'); sys.exit(1 if hits else 0)"

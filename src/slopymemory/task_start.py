@@ -3,7 +3,7 @@ program — a store server, or `pg_ctl start` — as a child of the Task Schedul
 tells the starting side what became of it. See `platform_ops.popen_outside_session`.
 
 The request (JSON) names the program, its environment, folder and output files, the port that says it is ready (or
-none), how long to watch it and where to write the result. The request holds the session's environment, so it is read
+none), how long to watch it and where to write the result. The request holds environment values, so it is read
 and deleted first; a request already gone (the starting side gave up waiting and started the program itself) means
 nothing is started. The result is written when the program has started, and again when it is done: it exited (its
 code), its port answered, or the watch ran out — whichever comes first. The program is started with
@@ -14,13 +14,13 @@ from __future__ import annotations
 
 import json
 import os
-import socket
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 from . import platform_ops
+from .server import probe
 
 
 def _write(path: Path, data: dict) -> None:
@@ -35,14 +35,6 @@ def _write(path: Path, data: dict) -> None:
         except PermissionError:
             time.sleep(0.02)
     os.replace(tmp, path)
-
-
-def _answers(port: int) -> bool:
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=0.5):
-            return True
-    except OSError:
-        return False
 
 
 def main(argv: list[str]) -> int:
@@ -73,7 +65,7 @@ def main(argv: list[str]) -> int:
         if (code := process.poll()) is not None:
             _write(result, {"nonce": nonce, "pid": process.pid, "returncode": code, "done": True})
             return 0
-        if port and _answers(port):
+        if port and probe(port):                # over HTTP, as the starting side asks: another program may hold the port
             _write(result, {"nonce": nonce, "pid": process.pid, "returncode": None, "done": True, "ready": True})
             return 0
         time.sleep(0.1)

@@ -72,7 +72,7 @@ def dump(store: Store, run=subprocess.run) -> Path:
         # a passfile by a relative name, beside it (libpq on Windows loses a non-ASCII path to it)
         conninfo, cwd = platform_ops.pg_tool_conninfo(store.server_env()["DATABASE_URL"])
         r = run([exe, "-Fc", "-f", str(tmp), "-d", conninfo], capture_output=True, text=True, encoding="utf-8",
-                errors="replace", timeout=600, **({"cwd": cwd} if cwd else {}))
+                errors="replace", timeout=600, **platform_ops.no_window_kwargs(), **({"cwd": cwd} if cwd else {}))
         if r.returncode != 0:
             lines = (r.stderr or "").strip().splitlines()
             raise BackupFailed(lines[0] if lines else f"pg_dump exited with code {r.returncode}")

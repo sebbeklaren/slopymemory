@@ -511,7 +511,9 @@ def test_every_postgres_program_is_started_by_the_short_path_of_its_folder(tmp_h
 
     def run(args, **kw):
         ran.append(args[0])
+        assert kw.get("window") == "none"                                        # no console window flashes (Windows)
         return subprocess.CompletedProcess(args, 3, b"", b"")                    # pg_ctl status: not running
+    monkeypatch.setattr(platform_ops, "no_window_kwargs", lambda: {"window": "none"})
     monkeypatch.setattr(embedded_pg.subprocess, "run", run)
     monkeypatch.setattr(platform_ops, "restrict_to_owner", lambda folder: None)
     epg = embedded_pg.EmbeddedPostgres(tmp_home / "pg")

@@ -76,7 +76,7 @@ def spawn_detached(store: Store):
     env = {**os.environ, **store.server_env()}
     p = platform_ops.popen_outside_session(paths.home(), f"store-{store.name}", server_command(store), env=env,
                                            cwd=store.path(), log=store.log_file(), ready_port=store.port,
-                                           wait_s=DEADLINE_S)
+                                           wait_s=DEADLINE_S, keep_env=tuple(store.server_env()))
     if isinstance(p, subprocess.Popen):
         _spawned[p.pid] = p
     return p

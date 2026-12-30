@@ -48,6 +48,14 @@ def _no_real_claude_version(monkeypatch):
     monkeypatch.setattr(claude_code.HARNESS, "version_note", None, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _fakes_get_their_variables(monkeypatch):
+    """On Windows a store server started through its Scheduled Task gets a named part of the environment: the fake
+    servers' own variables are asked for here (inherited by the launcher subprocesses the tests start)."""
+    if WINDOWS:
+        monkeypatch.setenv("SLOPYMEM_SERVER_ENV", "FAKE_MCP_FILES,FAKE_MCP_MEMORY,FAKE_MCP_ONCE,FAKE_MCP_RETRIEVE,STUB_DIR")
+
+
 @pytest.fixture
 def tmp_home(tmp_path, monkeypatch):
     """A throwaway home. On Windows the Scheduled Tasks a test's starts made for it are deleted after the test, so a
