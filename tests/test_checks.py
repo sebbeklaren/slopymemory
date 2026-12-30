@@ -64,6 +64,15 @@ def test_postgres_check_without_system_postgres_passes_when_the_embedded_one_can
     assert "embedded" in f.detail and "new stores" in f.detail and "psql" in f.detail
 
 
+def test_space_check_counts_the_backups(tmp_home, monkeypatch):
+    from slopymemory import paths
+    (paths.home() / "backups" / "s").mkdir(parents=True)
+    (paths.home() / "backups" / "s" / "0.0.1.dump").write_bytes(b"x" * 2 * 2**20)
+    monkeypatch.setattr(checks, "WARN_TOTAL_GB", 1 / 1024)
+    f = checks.by_id("space").run()
+    assert not f.ok and "store data is 2 MB" in f.detail
+
+
 def test_space_check_measures_data_not_venv(tmp_home, monkeypatch):
     """space check measures data only, reports venv separately"""
     from slopymemory import paths

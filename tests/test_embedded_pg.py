@@ -231,7 +231,7 @@ def test_a_real_dump_of_an_embedded_database_is_a_file_pg_restore_lists(tmp_home
             c.execute("create table notes (id int, body text)")
             c.execute("insert into notes values (1, 'kept')")
         out = backups.dump(st)
-        assert out == tmp_home / "backups" / "bk" / "unknown.dump" and out.stat().st_size > 0
+        assert out.parent == tmp_home / "backups" / "bk" and out.name.startswith("unknown-") and out.stat().st_size > 0
         listing = subprocess.run([str(Path(embedded_pg.BIN) / "pg_restore"), "-l", str(out)],
                                  capture_output=True, text=True, check=True).stdout
         assert "notes" in listing

@@ -206,9 +206,15 @@ know a release is out.
   whose CHANGELOG section starts with `Manual update:`; take that one yourself with `slopymem update`.
 - **What it never does:** add anything new to another program (no new harness registration, hook, offer line or
   PATH link; new offers wait for a manual `slopymem update`). Nothing runs on a timer or as a daemon.
-- **Backups:** before a store's server first runs newer code, its database is dumped to
-  `~/.slopymemory/backups/<store>/<old-version>.dump` (the newest 2 are kept). A failed dump leaves that store
-  stopped, with the reason told.
+- **Backups:** before a store's server first runs on another version, newer or older, its database is dumped to
+  `~/.slopymemory/backups/<store>/<version>-<UTC time>.dump`, named by the version that last ran on the data. A backup
+  never replaces another; the newest 3 are kept. A failed dump leaves that store stopped, with the reason told.
+  The first call of the session waits for the dump: 17 s for a 207 MB database (about 12 MB/s, measured). It may take
+  600 s, enough for roughly 7 GB at that speed. A larger store is refused until you give it longer, once per change of
+  version: `SLOPYMEM_BACKUP_TIMEOUT=3600 slopymem start <name>` (PowerShell: `$env:SLOPYMEM_BACKUP_TIMEOUT=3600` first).
+  `slopymem remove` and `slopymem uninstall --data` leave the backups in place, and they hold the memories.
+- **Going back to 0.7.0 or older after a failed update:** if `slopymem start <name>` does not report the store up, stop
+  and start it again until it does. Otherwise the next update may make no backup.
 - **Told once:** the result is shown to you at the next session start and to the agent in its first tool reply. The
   log is `~/.slopymemory/logs/update.log`; `slopymem update --notes` shows what the last update changed.
 - **Restore a backup:** `slopymem stop <name>`, then

@@ -45,6 +45,11 @@ def logs_dir() -> Path:
     return home() / "logs"
 
 
+def backups_dir() -> Path:
+    """The dumps made before a change of version, one folder per store. They hold memories, and outlive the store."""
+    return home() / "backups"
+
+
 def embedded_pg_dir() -> Path:
     """The embedded Postgres cluster (PGDATA, its log, its unix socket) — the ONE place its location is defined:
     the server, the doctor, `init` and the space check all ask here."""

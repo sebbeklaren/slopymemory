@@ -219,6 +219,8 @@ def cmd_remove(a) -> int:
         return fail(f"no store named {a.store} — see SETUP.md#registry")
     st = Store.load(a.store)
     print(f"REMOVE store {st.name}: drops database {st.database} and deletes {st.path()}; unlinks {Registry.load().paths_of(st.name)}")
+    if (kept := paths.backups_dir() / st.name).exists():
+        print(f"KEPT: {kept}, its backups, which hold its memories — delete the folder yourself if they must go too")
     if not confirm("are you sure?", False):
         return fail("nothing removed")
     print(f"type the store name ({st.name}) to confirm: ", end="", flush=True)
@@ -298,12 +300,14 @@ def _changes_between(changelog: str, old: str, new: str) -> str:
 
 
 def _newest_section(changelog: str) -> str:
+    """The newest released section: one headed by a version, never `## Unreleased`."""
     out = []
     for line in changelog.splitlines():
-        if re.match(r"^## \S+\s*$", line):
+        if m := re.match(r"^## (\S+)\s*$", line):
             if out:
                 break
-            out.append(line)
+            if updates.parse(m.group(1)):
+                out.append(line)
         elif out:
             out.append(line)
     return "\n".join(out).strip()
@@ -842,6 +846,9 @@ def cmd_uninstall(a) -> int:
               + (f", with {' and '.join(secrets)}" if secrets else ""))
     else:
         print(f"  KEPT: {stores_dir} ({len(stores)} store(s): {names}) and {pgdir} — add --data to remove them too")
+    if paths.backups_dir().exists():
+        print(f"  KEPT{' with --data too' if a.data else ''}: {paths.backups_dir()}, the stores' backups, which hold their "
+              f"memories — delete the folder yourself if they must go too")
     if not confirm("remove these?", a.yes):
         return fail("nothing removed")
     if not confirm("really? this cannot be undone", a.yes):

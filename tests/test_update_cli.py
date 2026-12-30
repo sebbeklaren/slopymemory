@@ -447,3 +447,8 @@ def test_update_on_windows_says_it_comes_later_and_runs_no_git(installed, monkey
     assert "automatic updates on Windows come in a later release" in said.out + said.err
     assert "install.sh" not in said.out + said.err
     assert installed[2] == [] and updates.install_file().read_bytes() == before
+
+
+def test_notes_never_show_the_unreleased_section_as_the_newest():
+    log = "# Changelog\n\n## Unreleased\n\n- not out yet\n\n## 0.7.0\n\n- out\n\n## 0.6.0\n\n- older\n"
+    assert cli._newest_section(log) == "## 0.7.0\n\n- out"

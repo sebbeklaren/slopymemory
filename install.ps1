@@ -21,7 +21,7 @@
 [CmdletBinding(PositionalBinding = $false)]       # no positional values: install.sh's words land in $Rest, never in -Postgres
 param([switch]$Plan, [switch]$Json, [switch]$Yes, [switch]$NoHarness, [string]$Postgres = '', [string]$Source = '',
     [Parameter(ValueFromRemainingArguments = $true)][string[]]$Rest = @())
-$Version = '0.7.0'
+$Version = '0.7.1'
 $Repo = 'https://github.com/sebbeklaren/slopymemory'
 $RawUrl = ($Repo -replace '^https://github.com/', 'https://raw.githubusercontent.com/') + "/v$Version/install.ps1"
 $ScriptFile = $MyInvocation.MyCommand.Path          # $null when run as a script block (irm | iex)
