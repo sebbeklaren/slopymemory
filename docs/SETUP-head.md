@@ -125,7 +125,7 @@ permissions of the folders above it and given to your account. Under your user p
 access, as on any profile folder. A store's own server port asks for no password (on Linux too): any program on the
 same machine can talk to it. A per-install token comes in a later release. If another program holds a store's port,
 `slopymem stop` answers that the port "is not this store's server" and leaves that program alone; this includes another
-user's program.
+user's program and a server of another slopymemory home.
 
 ## The pieces
 
@@ -152,6 +152,25 @@ user's program.
   A server loads the embedder from exactly those two snapshot directories — no network, no `refs/main`; without them
   it does not start, and says which `slopymem install-model` fetches. Every stored coordinate was embedded with that
   snapshot; a different one is a migration, not a setting.
+
+## One server per store
+
+A store's server holds the file `server.lock` in the store's folder (an adopted store: beside its buffer file) for as long
+as it runs. The system releases it when the server ends, however it ends, so a crash leaves nothing to clean up. Do not
+delete the file while a server runs: a second one could then start beside it.
+
+- **"is still starting or ending after 60s":** a server of the store was there and did not come up in time, and no second one
+  was started. Try again. If it stays, read `~/.slopymemory/logs/<store>.log`, then `slopymem stop <store>` and `start`.
+- **"another server of this store is running or starting"** in the log: a second server found the store taken and ended without
+  touching it. Nothing to do.
+- **"it is still finishing"** from `slopymem stop`: the server was asked to stop and is completing a call or the work of its
+  start. Run `slopymem stop` again a little later. On Windows a server is ended at once instead.
+- **"which process it is cannot be told"** from `slopymem stop`: a server holds the lock, but the process named in the file is
+  not known to be this store's, so nothing was stopped. Close the sessions that use the store and try again.
+- **The first start after an update from 0.7.1 or older:** those servers do not hold the lock. One that is still starting is
+  found in the list of processes instead, and waited for in the same way.
+- **Changing a store's paths or port in its `store.toml`:** stop the store first. Afterwards `slopymem stop` no longer takes the
+  running server for this store's.
 
 ## The three questions, in order
 
