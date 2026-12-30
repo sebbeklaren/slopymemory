@@ -109,6 +109,53 @@ def _unlock(fd: int) -> None:
         fcntl.flock(fd, fcntl.LOCK_UN)
 
 
+_held_for_life: list[int] = []         # descriptors never closed: the system releases their locks when this process ends
+
+
+def hold_for_life(path: Path, text: str, wait_s: float) -> bool:
+    """Take the exclusive lock on the file (created when missing) and keep it until this process ends, however it ends.
+    False when another process still holds it after `wait_s`. `text`, for whoever looks (`lock_state`), is written after
+    byte 0, the one byte Windows locks and lets nobody else read; a text that cannot be written costs no lock. Programs
+    started from here do not keep the lock; a fork that never runs another program would. OSError when the file cannot
+    be opened: that is not "held"."""
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o666)
+    try:
+        deadline = time.monotonic() + wait_s
+        while not _lock(fd, shared=False, blocking=False):
+            if time.monotonic() >= deadline:
+                os.close(fd)
+                return False
+            time.sleep(0.05)
+    except BaseException:
+        os.close(fd)
+        raise
+    _held_for_life.append(fd)
+    with contextlib.suppress(OSError):
+        os.ftruncate(fd, 1)
+        os.lseek(fd, 1, os.SEEK_SET)
+        os.write(fd, text.encode())
+    return True
+
+
+def lock_state(path: Path) -> tuple[bool, str]:
+    """Whether a process holds the lock, and the text it wrote ("" when free: what an ended holder left is not told).
+    The text is a hint: a holder writes it a moment after it has the lock. A missing file is a free lock and is not
+    created. The look takes the lock for an instant, on Linux shared, so that two who look do not see each other as
+    holders; on Windows they can. OSError when the file cannot be opened."""
+    try:
+        with locked(path, shared=True, blocking=False) as free:
+            if free:
+                return False, ""
+        fd = os.open(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return False, ""
+    try:
+        os.lseek(fd, 1, os.SEEK_SET)
+        return True, os.read(fd, 4096).decode(errors="replace")
+    finally:
+        os.close(fd)
+
+
 def own_group_kwargs() -> dict:
     """Popen kwargs for a child we still wait for that must not prompt. Linux: a session of its own, so it (and the
     ssh it starts) has no controlling terminal to ask on. Windows: a process group of its own, which keeps our
