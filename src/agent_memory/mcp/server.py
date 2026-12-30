@@ -6,8 +6,10 @@ PER-REQUEST (concurrency-safe — a single shared psycopg connection is not). Th
 nomic embedder + the m3 LiveStore (projector warm-loaded via `_store.warmup()`) load
 once at startup and stay warm.
 """
+import contextlib
 import json
 import os
+import signal
 import sys
 import threading
 import time
@@ -438,6 +440,23 @@ def _take_the_store() -> None:
     sys.exit(EXIT_STORE_BUSY)
 
 
+@contextlib.contextmanager
+def _finished_before_a_stop():
+    """A stop asked for meanwhile is acted on afterwards: a fit cut off between its commit and its files leaves a store
+    that does not start, or places its memories twice. Windows ends a process without asking it."""
+    asked, before = [], {}
+    for s in (signal.SIGTERM, signal.SIGINT):
+        before[s] = signal.signal(s, lambda *_: asked.append(1))
+    try:
+        yield
+    finally:
+        for s, how in before.items():
+            signal.signal(s, how)
+        if asked:                                    # also when the work failed: the caller would go on and serve
+            print("memory server: asked to stop while it was starting; that work is over, this server ends", flush=True)
+            sys.exit(0)
+
+
 def main() -> None:
     """The server starts with the database down: saves are held and retrievals answer `unavailable` until it
     answers; the schema-ensure runs on the first successful connection."""
@@ -449,7 +468,7 @@ def main() -> None:
     try:
         conn = _connect()
         try:
-            with _lock:
+            with _lock, _finished_before_a_stop():
                 _prepare(conn)
         finally:
             conn.close()

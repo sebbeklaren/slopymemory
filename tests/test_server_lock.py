@@ -291,8 +291,46 @@ def test_a_start_after_one_whose_launcher_was_killed_uses_the_server_already_loa
         assert loading and pid
         launcher.ensure_up(st)
         assert launcher.pid_on_port(st.port) == pid
-        assert [p for p in platform_ops.pids_like(launcher.SERVER_MODULE) if launcher._ours_by_port_env(p, st)] == [pid]
+        assert [p for p in platform_ops.pids_like(launcher.SERVER_MODULE) if launcher._is_this_stores(p, st)] == [pid]
     finally:
         first.kill(); first.wait(10)
         if probe(st.port):
             launcher.stop(st)
+
+
+@pytest.mark.pg
+@pytest.mark.linux_only
+@pytest.mark.parametrize("point", ["drain", "fit"])
+def test_a_stop_during_the_work_of_a_start_lets_it_finish(db_world, point):
+    """Ended between its database and its files, a store would refuse to start or have its memories placed twice."""
+    from slopymemory import server as launcher
+    from slopymemory.store import Store
+    w = db_world
+    w.seed(2, 2)
+    p = w.start(hold_at=point)
+    w.until((w.here / "reached").exists, p)
+    st = Store(name="s", dialect="coding", port=w.port, database="s", postgres="system",
+               env={"AM_M3_BUFFER_PATH": w.env["AM_M3_BUFFER_PATH"]})
+    with pytest.raises(RuntimeError, match="still finishing"):
+        launcher.stop(st, wait_s=1)
+    assert p.poll() is None
+    (w.here / "go").write_text("x")
+    assert p.wait(30) == 0 and "Uvicorn running" not in p.text(), p.text()
+    w.check_whole()
+
+
+@pytest.mark.linux_only
+def test_a_stop_before_that_work_ends_the_server_at_once(world):
+    p = world.start(hold_at="warmup")
+    world.until((world.here / "reached").exists, p)
+    p.send_signal(signal.SIGTERM)
+    assert p.wait(5) == -signal.SIGTERM
+
+
+def test_a_stop_is_not_forgotten_when_the_work_it_waited_for_fails():
+    before = signal.getsignal(signal.SIGTERM)
+    with pytest.raises(SystemExit) as e:
+        with store_server._finished_before_a_stop():
+            signal.raise_signal(signal.SIGTERM)
+            raise psycopg.OperationalError("the database went away")
+    assert e.value.code == 0 and signal.getsignal(signal.SIGTERM) is before

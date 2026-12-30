@@ -1039,6 +1039,30 @@ def environ(pid: int) -> str:
     return _proc(pid, "environ")
 
 
+def env_vars(pid: int) -> dict[str, str] | None:
+    """The process's environment, each value whole (`environ` cannot tell where one that holds a space ends); None when
+    it cannot be read."""
+    try:
+        if IS_WINDOWS:
+            import psutil
+            return dict(psutil.Process(pid).environ())
+        raw = Path(f"/proc/{pid}/environ").read_bytes()
+    except Exception:                               # OSError, psutil's own errors
+        return None
+    return dict(v.split("=", 1) for v in os.fsdecode(raw).split("\0") if "=" in v)
+
+
+def working_folder(pid: int) -> Path | None:
+    """The folder the process runs in; None when it cannot be read."""
+    try:
+        if IS_WINDOWS:
+            import psutil
+            return Path(psutil.Process(pid).cwd())
+        return Path(os.readlink(f"/proc/{pid}/cwd"))
+    except Exception:
+        return None
+
+
 def _proc(pid: int, what: str) -> str:
     try:
         return Path(f"/proc/{pid}/{what}").read_bytes().replace(b"\0", b" ").decode(errors="replace")

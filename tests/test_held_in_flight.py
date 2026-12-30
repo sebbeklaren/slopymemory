@@ -104,8 +104,8 @@ def test_a_save_in_progress_when_the_server_is_stopped_is_finished_on_the_next_s
 
     if WINDOWS:
         assert server.stop(st) is True                 # platform_ops.stop_process: ended at once
-    else:                                              # Linux's SIGTERM lets the save finish, and stop says that it still runs
-        with pytest.raises(RuntimeError, match="still finishing"):
+    else:                                              # Linux's SIGTERM lets the save finish, and stop says that it has not ended
+        with pytest.raises(RuntimeError, match="did not exit"):
             server.stop(st, wait_s=2)
     for p in started:                                  # end it, as Windows does
         p.kill()

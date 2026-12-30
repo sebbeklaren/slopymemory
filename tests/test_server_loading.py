@@ -17,8 +17,8 @@ STAND_IN = r'''
 import http.server, os, sys, time
 from pathlib import Path
 from slopymemory import platform_ops
-lock, hint, silent_s, then = sys.argv[1:5]
-closed_s = float(os.environ.get("CLOSED_S", 0))   # asked to stop, it closes its port this long before it ends        # what follows is only there to be read in the command line
+lock, hint, silent_s, then = sys.argv[1:5]        # what follows is only there to be read in the command line
+closed_s = float(os.environ.get("CLOSED_S", 0))   # asked to stop, it closes its port this long before it ends
 if lock != "-":
     assert platform_ops.hold_for_life(Path(lock), hint.replace("PID", str(os.getpid())), 5)
 print(os.getpid(), flush=True)
@@ -61,15 +61,15 @@ def st(tmp_home, free_port, fake_pg_dump, monkeypatch):
     monkeypatch.setattr(server, "spawn_detached", lambda x: (s.starts.append(p := spawn(x)), p)[1])
     backups.mark(s, "0.0.1")                       # the next start is an update: a backup and a new record
     yield s
-    if server.probe(s.port):
-        server.stop(s)
     for p in s.others:                             # our own children only
         p.kill(); p.wait(10); p.stdout.close()
+    if server.probe(s.port):                       # one the launcher started
+        server.stop(s)
 
 
 def _other(st, lock="", hint="PID 9.9.9", silent_s=120, then="ends", port=None, *more):
     """Another server of the store, one no launcher here started; returns the pid it knows itself by."""
-    env = {**os.environ, **getattr(st, "env_more", {}), "AM_MCP_PORT": str(port or st.port)}
+    env = {**os.environ, **st.server_env(), **getattr(st, "env_more", {}), "AM_MCP_PORT": str(port or st.port)}
     p = subprocess.Popen([sys.executable, str(st.here / "stand_in.py"), str(lock or st.server_lock()), hint, str(silent_s),
                           then, *more], stdout=subprocess.PIPE, text=True, env=env)
     st.others.append(p)
@@ -383,3 +383,84 @@ def test_remove_takes_an_adopted_stores_lock_file_and_nothing_else_there(st, pg,
     st.env = {"AM_M3_BUFFER_PATH": str(adopted / "m3_buffer.jsonl")}; st.save()
     assert _remove(monkeypatch) == 0
     assert [f.name for f in adopted.iterdir()] == ["m3_buffer.jsonl"] and not st.path().exists()
+
+
+# --- two homes, whose stores can have the same port ---
+
+@pytest.fixture
+def other_home(st, tmp_path, monkeypatch):
+    """A store of the same name and port in another home, one of its servers running."""
+    from types import SimpleNamespace
+    home = os.environ["SLOPYMEM_HOME"]
+    monkeypatch.setenv("SLOPYMEM_HOME", str(tmp_path / "other home"))        # a space: read from a process's environment
+    b = Store(name="s", dialect="coding", port=st.port, database="s_db", postgres="system"); b.save()
+    seen = SimpleNamespace(here=st.here, others=st.others, port=b.port, env=b.server_env(), lock=b.server_lock())
+    seen.server_env = lambda: seen.env
+    monkeypatch.setenv("SLOPYMEM_HOME", home)
+    return seen
+
+
+@pytest.mark.parametrize("lock", [True, False])
+def test_another_homes_loading_server_on_the_same_port_is_not_ours(st, other_home, lock):
+    _other(other_home, other_home.lock if lock else "-", "PID 9.9.9", 120, "ends", None, server.SERVER_MODULE)
+    assert server.loading(st) == (False, None) and server.stop(st) is False and _runs(st.others[0])
+
+
+def test_another_homes_server_on_our_port_is_not_ended(st, other_home):
+    _other(other_home, other_home.lock, "PID 9.9.9", 0, "serves", None, server.SERVER_MODULE)
+    for _ in range(100):
+        if server.probe(st.port): break
+        time.sleep(0.05)
+    with pytest.raises(RuntimeError, match="not this store's"):
+        server.stop(st)
+    assert _runs(st.others[0])
+
+
+@pytest.mark.parametrize("buffer", ["m3_buffer.jsonl", None])
+def test_a_relative_buffer_path_is_read_as_the_server_reads_it(st, monkeypatch, buffer):
+    """Against the folder the process runs in; without one that can be read, or without the path, it is not known to be ours."""
+    p = subprocess.Popen([sys.executable, "-c", "print('up', flush=True); import time; time.sleep(60)"], cwd=st.path(), stdout=subprocess.PIPE,
+                         env={**{k: v for k, v in os.environ.items() if k != "AM_M3_BUFFER_PATH"}, "AM_MCP_PORT": str(st.port),
+                              **({"AM_M3_BUFFER_PATH": buffer} if buffer else {})})
+    st.others.append(p); p.stdout.readline()
+    assert server._is_this_stores(p.pid, st) is (buffer is not None)
+    monkeypatch.setattr(platform_ops, "working_folder", lambda pid: None)
+    assert server._is_this_stores(p.pid, st) is False
+
+
+# --- remove and update, continued ---
+
+def test_remove_of_a_store_that_went_during_the_questions_says_so(st, pg, monkeypatch, capsys):
+    import shutil
+    from slopymemory import cli
+    monkeypatch.setattr(cli, "confirm", lambda *a: bool(sys.stdin.readline()) and not shutil.rmtree(st.path()))
+    assert _remove(monkeypatch) == 1
+    assert "no store named s any more" in capsys.readouterr().err and pg.dropped == [] and not st.path().exists()
+
+
+def test_remove_names_a_start_lock_it_cannot_use(st, pg, monkeypatch, capsys):
+    st.lock_file().unlink(missing_ok=True); st.lock_file().mkdir()
+    assert _remove(monkeypatch) == 1
+    assert str(st.lock_file()) in capsys.readouterr().err and pg.dropped == [] and st.toml_file().exists()
+
+
+def test_a_store_made_anew_while_the_old_one_is_removed_is_kept(st, pg, monkeypatch):
+    from slopymemory import cli
+    real = cli._no_start
+
+    import contextlib
+    @contextlib.contextmanager
+    def then_init(s):
+        with real(s):
+            yield
+        st.save()                                  # another terminal: `init` with the same name
+    monkeypatch.setattr(cli, "_no_start", then_init)
+    assert _remove(monkeypatch) == 0
+    assert st.toml_file().exists()
+
+
+def test_an_update_restarts_a_store_that_is_still_loading_too(st):
+    from slopymemory import cli
+    assert cli.running_stores() == []
+    _other(st)
+    assert [s.name for s in cli.running_stores()] == ["s"]

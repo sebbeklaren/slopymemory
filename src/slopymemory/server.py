@@ -8,6 +8,7 @@ import os
 import signal                                   # `os` and `signal`: tests reach SIGTERM and kill through us
 import subprocess
 import time
+from pathlib import Path
 from . import backups, paths, platform_ops, updates
 from .embedded_pg import EmbeddedPostgres
 from .provision import InitRefused
@@ -233,17 +234,37 @@ def pid_on_port(port: int) -> int | None:
     return platform_ops.port_owner(port)
 
 
+def _state_folder(pid: int) -> Path | None:
+    """The state folder of the store the process serves, as that server resolves it; None when it cannot be told."""
+    buffer = (platform_ops.env_vars(pid) or {}).get("AM_M3_BUFFER_PATH")
+    if not buffer:
+        return None
+    path = Path(buffer)
+    if not path.is_absolute():
+        folder = platform_ops.working_folder(pid)
+        if folder is None:
+            return None
+        path = folder / path
+    return path.parent.resolve()
+
+
 def _owns(pid: int, store: Store) -> bool:
     """Is the process on the store's port the store's server? Its command names the server module, or its
-    environment carries the port this store gave it (every server spawned here does; so do the test fakes)."""
-    return (SERVER_MODULE in platform_ops.cmdline(pid)
-            or f"AM_MCP_PORT={store.port} " in platform_ops.environ(pid))
+    environment carries the port this store gave it (every server spawned here does; so do the test fakes). Not when
+    it serves another state folder: two homes can give their stores the same port."""
+    if not (SERVER_MODULE in platform_ops.cmdline(pid)
+            or f"AM_MCP_PORT={store.port} " in platform_ops.environ(pid)):
+        return False
+    folder = _state_folder(pid)
+    return folder is None or folder == store.server_lock().parent.resolve()
 
 
-def _ours_by_port_env(pid: int, store: Store) -> bool:
+def _is_this_stores(pid: int, store: Store) -> bool:
     """Is the process a server of this very store? For a pid that does not come from the store's port, where `_owns`
-    would take another store's server for ours. False when its environment cannot be read."""
-    return f" AM_MCP_PORT={store.port} " in " " + platform_ops.environ(pid)
+    would take another store's server for ours: port and state folder must both be this store's. False when its
+    environment cannot be read."""
+    return ((platform_ops.env_vars(pid) or {}).get("AM_MCP_PORT") == str(store.port)
+            and _state_folder(pid) == store.server_lock().parent.resolve())
 
 
 def loading(store: Store) -> tuple[bool, int | None]:
@@ -255,13 +276,13 @@ def loading(store: Store) -> tuple[bool, int | None]:
     if held:
         said = (text.split() or [""])[0]
         pid = int(said) if said.isdecimal() and len(said) <= 10 else None
-        return True, pid if pid and _ours_by_port_env(pid, store) else None
+        return True, pid if pid and _is_this_stores(pid, store) else None
     pids = platform_ops.pids_like(SERVER_MODULE)
     if pids is None:
         platform_ops.note_start(store.log_file(), "the process list cannot be read: an older server that is still starting "
                                                   "would not be seen")
         return False, None
-    pid = next((p for p in pids if _ours_by_port_env(p, store)), None)
+    pid = next((p for p in pids if _is_this_stores(p, store)), None)
     return pid is not None, pid
 
 
@@ -285,6 +306,16 @@ def _has_ended(store: Store, pid: int) -> bool:
         return True
     busy, now = loading(store)                       # an ended child of ours keeps its pid until it is waited for
     return not busy or now not in (None, pid)
+
+
+def running(store: Store) -> bool:
+    """Whether a server of the store answers, or is still loading (a stopped one that is ending counts too)."""
+    if probe(store.port):
+        return True
+    try:
+        return loading(store)[1] is not None
+    except OSError:                                  # its lock file cannot be read: a start says so
+        return False
 
 
 def stop(store: Store, wait_s: float = 10.0) -> bool:

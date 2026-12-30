@@ -212,14 +212,33 @@ def cmd_stop(a) -> int:
     return rc
 
 
+class _NotLocked(RuntimeError):
+    """The store's start lock could not be taken; the message says why."""
+
+
+class _Gone(_NotLocked):
+    """There is no such store any more."""
+
+
 @contextlib.contextmanager
 def _no_start(st: Store):
     """Hold the store's start lock: no server of it is started meanwhile. One start may be in progress: waited for."""
-    with platform_ops.locked(st.lock_file(), blocking=False) as free:
-        pass
-    if not free:
-        print(f"waiting for a start of store {st.name} to finish", flush=True)
-    with platform_ops.locked(st.lock_file()):
+    gone = _Gone(f"no store named {st.name} any more — see SETUP.md#registry")
+    if not Store.exists(st.name):
+        raise gone
+    with contextlib.ExitStack() as held:
+        try:
+            with platform_ops.locked(st.lock_file(), blocking=False) as free:
+                pass
+            if not free:
+                print(f"waiting for a start of store {st.name} to finish", flush=True)
+            held.enter_context(platform_ops.locked(st.lock_file()))
+        except FileNotFoundError:
+            raise gone from None
+        except OSError as e:
+            raise _NotLocked(f"store {st.name}: its start lock {st.lock_file()} cannot be used: {e} — see SETUP.md#servers") from e
+        if not Store.exists(st.name):
+            raise gone
         yield
 
 
@@ -243,6 +262,21 @@ def _delete(path: Path, errors: list[str]) -> None:
             time.sleep(0.1)
 
 
+def _delete_folder(st: Store, errors: list[str]) -> None:
+    """The last of a removed store: its start lock, now released, and its folder. A store made anew under the name
+    meanwhile keeps both."""
+    until = time.monotonic() + 3
+    while st.path().exists() and not Store.exists(st.name):
+        try:
+            st.lock_file().unlink(missing_ok=True)
+            st.path().rmdir()
+        except OSError as e:                         # a start that waited still has the lock file open, or made it anew
+            if time.monotonic() >= until:
+                errors.append(f"{st.path()}: {e}")
+                return
+            time.sleep(0.1)
+
+
 def cmd_remove(a) -> int:
     if a.yes:
         return fail("remove refuses --yes: the memories are the user's", code=2)
@@ -259,34 +293,32 @@ def cmd_remove(a) -> int:
     print(f"type the store name ({st.name}) to confirm: ", end="", flush=True)
     if sys.stdin.readline().strip() != st.name:
         return fail("name did not match; nothing removed")
-    errors = []
-    with _no_start(st):                     # none can come between the stop and the drop
-        if not Store.exists(st.name):
-            return fail(f"no store named {st.name} any more; nothing removed — see SETUP.md#registry")
-        try:
-            srv.stop(st)
-        except RuntimeError as e:
-            return fail(str(e))
-        pg = postgres(st.postgres)
-        try:
-            if pg.database_exists(st.database):
-                pg.drop_database(st.database)
-        except Exception as e:
-            return fail(str(e))
-        # All but the start lock we hold: whoever waits for it finds the store gone.
-        for p in st.path().iterdir():
-            if p != st.lock_file():
-                _delete(p, errors)
-        _delete(st.server_lock(), errors)   # an adopted store's lies elsewhere; its other files there are not ours
-    _delete(st.path(), errors)
-    reg = Registry.load(); reg.links = [l for l in reg.links if l.store != st.name]; reg.save()
+    errors, task_rc = [], 0
     try:
-        if task := platform_ops.remove_task(paths.home(), f"store-{st.name}"):
-            print(f"removed the Scheduled Task {task}")
-    except (OSError, subprocess.SubprocessError) as e:
-        task_rc = fail(str(e))
-    else:
-        task_rc = 0
+        with _no_start(st):                 # none can come between the stop and the drop
+            srv.stop(st)
+            pg = postgres(st.postgres)
+            try:
+                if pg.database_exists(st.database):
+                    pg.drop_database(st.database)
+            except Exception as e:
+                return fail(str(e))
+            # All but the start lock we hold: whoever waits for it finds the store gone.
+            for p in st.path().iterdir():
+                if p != st.lock_file():
+                    _delete(p, errors)
+            _delete(st.server_lock(), errors)   # an adopted store's lies elsewhere; its other files there are not ours
+            reg = Registry.load(); reg.links = [l for l in reg.links if l.store != st.name]; reg.save()
+            try:
+                if task := platform_ops.remove_task(paths.home(), f"store-{st.name}"):
+                    print(f"removed the Scheduled Task {task}")
+            except (OSError, subprocess.SubprocessError) as e:
+                task_rc = fail(str(e))
+    except _Gone as e:
+        return fail(f"{e}; nothing removed")
+    except RuntimeError as e:               # the lock, or the stop
+        return fail(str(e))
+    _delete_folder(st, errors)
     if errors:
         return fail("state directory not fully removed: " + "; ".join(errors) + " — see SETUP.md#registry")
     print(f"removed {st.name}"); return task_rc
@@ -312,7 +344,7 @@ def run_installer(source: Path, flags: list[str], log=None) -> int:
 
 
 def running_stores() -> list[Store]:
-    return [st for st in all_stores() if srv.probe(st.port)]
+    return [st for st in all_stores() if srv.running(st)]
 
 
 def _restart(st: Store) -> None:
@@ -905,30 +937,43 @@ def cmd_uninstall(a) -> int:
             if restored:
                 return fail(f"harness memory ({', '.join(restored)}) was already restored above; nothing else removed")
             return fail("nothing removed")
+    kept = []                               # --data: stores whose server may still run, or that a start could still take
     with contextlib.ExitStack() as no_start:
-        if a.data:                          # none can come between a store's stop and its drop
-            for st in stores:
-                no_start.enter_context(_no_start(st))
-        for st in stores:                   # the servers first, in both modes: the venv they run from is going
+        for st in list(stores) if a.data else []:       # none can come between a store's stop and its drop
             try:
-                srv.stop(st)
+                no_start.enter_context(_no_start(st))
+            except _Gone as e:
+                print(e); stores.remove(st)
+            except _NotLocked as e:
+                rc = fail(str(e)); kept.append(st)
+        for st in stores:                   # the servers first, in both modes: the venv they run from is going
+            if st in kept:
+                continue
+            try:
+                srv.stop(st, wait_s=srv.DEADLINE_S)
             except RuntimeError as e:
                 rc = fail(str(e))
+                if a.data:
+                    kept.append(st)
         platform_ops.sweep_requests(home)   # Windows: they hold environment values; before anything can end this early
-        if a.data:
-            for st in stores:
-                pg = postgres(st.postgres)
-                try:
-                    if pg.database_exists(st.database):
-                        pg.drop_database(st.database)
-                        print(f"dropped database {st.database} ({st.postgres} Postgres)")
-                except Exception as e:          # InitRefused carries its anchor; anything else is said as it is
-                    rc = fail(f"{st.name}: database {st.database} not dropped: {e}")
-                    continue
-                errors = []                     # whoever waits to start it finds the store gone
-                _delete(st.toml_file(), errors); _delete(st.server_lock(), errors)
-                if errors:
-                    rc = fail(f"{st.name}: not fully removed: " + "; ".join(errors))
+        for st in stores if a.data else []:
+            if st in kept:                  # never under a server that may still use it
+                continue
+            pg = postgres(st.postgres)
+            try:
+                if pg.database_exists(st.database):
+                    pg.drop_database(st.database)
+                    print(f"dropped database {st.database} ({st.postgres} Postgres)")
+            except Exception as e:          # InitRefused carries its anchor; anything else is said as it is
+                rc = fail(f"{st.name}: database {st.database} not dropped: {e}")
+                continue
+            errors = []                     # whoever waits to start it finds the store gone
+            _delete(st.toml_file(), errors); _delete(st.server_lock(), errors)
+            if errors:
+                rc = fail(f"{st.name}: not fully removed: " + "; ".join(errors))
+    if kept:                                # its server runs from the venv, its settings are needed to try again
+        return fail(f"nothing more was removed: {', '.join(f'store {st.name}' for st in kept)} could not be stopped or locked (see "
+                    f"above), so its database, its settings and the venv are KEPT. Then run `slopymem uninstall --data` again")
     if pgdir.exists():                      # in both modes, before the venv: pg_ctl and the postmaster binary live there
         try:
             print("embedded Postgres stopped" if postgres("embedded").stop() else "embedded Postgres was not running")
@@ -995,13 +1040,7 @@ def _rmtree(path: Path) -> int:
     if not path.exists() and not path.is_symlink():
         return 0
     errors = []
-    if path.is_symlink() or path.is_file():
-        try:
-            path.unlink()
-        except OSError as e:
-            errors.append(f"{path}: {e}")
-    else:
-        shutil.rmtree(path, onexc=lambda fn, p, e: errors.append(f"{p}: {e}"))
+    _delete(path, errors)
     if errors:
         return fail("not fully removed: " + "; ".join(errors))
     print(f"removed {path}")
