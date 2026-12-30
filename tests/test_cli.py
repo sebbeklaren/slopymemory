@@ -83,6 +83,16 @@ def test_remove_asks_twice_and_refuses_yes(tmp_home, tmp_path, fake_pg, monkeypa
     assert code == 0 and not Store.exists("a") and Registry.load().resolve(a) is None and fake_pg.dropped == ["a_memory"]
 
 
+def test_remove_says_that_the_backups_stay(tmp_home, tmp_path, fake_pg, monkeypatch):
+    a = tmp_path / "a"; a.mkdir(); monkeypatch.chdir(a); run(["init", "--yes"])
+    code, out = run(["remove", "a"], stdin="n\n")
+    assert "KEPT" not in out                                      # none made yet
+    folder = tmp_home / "backups" / "a"; folder.mkdir(parents=True); (folder / "0.0.1.dump").write_text("memories")
+    code, out = run(["remove", "a"], stdin="y\na\n")
+    head = out[:out.index("are you sure?")]
+    assert code == 0 and "KEPT" in head and str(folder) in head and "memories" in head and (folder / "0.0.1.dump").exists()
+
+
 def test_init_reports_a_failing_createdb_instead_of_a_traceback(tmp_home, tmp_path, monkeypatch):
     class CreateFails(FakePg):
         def create_database(self, n):

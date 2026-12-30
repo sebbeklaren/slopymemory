@@ -242,4 +242,4 @@ def test_spawn_detached_starts_the_server_outside_the_session_by_the_store_s_tas
     assert kw["cwd"] == st.path() and kw["log"] == st.log_file()
     assert kw["env"]["AM_MCP_PORT"] == str(free_port) and kw["ready_port"] == free_port
     assert kw["wait_s"] == server.DEADLINE_S and p.pid == 99
-    assert set(kw["keep_env"]) == set(st.server_env())               # the store's own settings, whatever their names
+    assert set(kw["keep_env"]) == {*st.server_env(), server.VERSION_ENV}               # the store's own settings, whatever their names

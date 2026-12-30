@@ -286,6 +286,17 @@ def test_uninstall_data_removes_the_embedded_postgres_port_and_password_files(tm
     assert str(tmp_home / "pg-port") in preview and str(tmp_home / "pg-password") in preview
 
 
+@pytest.mark.parametrize("flags", [[], ["--data"]])
+def test_uninstall_says_that_the_backups_stay(tmp_home, tmp_path, monkeypatch, fake_pg, flags):
+    """They hold the memories, so whoever removes the data to be rid of it must hear of them."""
+    _installed_home(tmp_home, tmp_path, monkeypatch, fake_pg)
+    _fake_harnesses(tmp_path, monkeypatch, [])
+    folder = tmp_home / "backups"; (folder / "one").mkdir(parents=True); (folder / "one" / "0.0.1.dump").write_text("memories")
+    code, out = run(["uninstall", *flags], stdin="n\n")
+    kept = [l for l in out[:out.index("remove these?")].splitlines() if "KEPT" in l and str(folder) in l]
+    assert code == 1 and len(kept) == 1 and "memories" in kept[0]
+
+
 def test_uninstall_data_with_yes_still_asks_the_third_question(tmp_home, tmp_path, monkeypatch, fake_pg):
     _installed_home(tmp_home, tmp_path, monkeypatch, fake_pg)
     _fake_harnesses(tmp_path, monkeypatch, [])

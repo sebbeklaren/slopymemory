@@ -1,6 +1,7 @@
 """The platform layer: Linux behaviour as before; the Windows branches, which this machine cannot run for real,
 are driven by patching IS_WINDOWS and standing in for the constants and `msvcrt` that exist only there."""
 import ast
+import contextlib
 import os
 import re
 import shutil
@@ -237,6 +238,26 @@ def test_set_owner_only_does_nothing_on_windows(windows, monkeypatch):
 
 def _sleeper(*argv):
     return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", *argv])
+
+
+def test_port_taken_sees_a_listener_that_answers_nothing(free_port):
+    import socket
+    assert platform_ops.port_taken(free_port) is False
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", free_port)); s.listen(0)
+        for _ in range(3):                                        # also once its queue is full
+            assert platform_ops.port_taken(free_port) is True
+
+
+@pytest.mark.linux_only                        # Windows has no folder to sync
+@pytest.mark.parametrize("code, raises", [("EINVAL", False), ("EBADF", False), ("ENOTSUP", False), ("EIO", True)])
+def test_replace_durably_accepts_a_file_system_that_cannot_sync_a_folder(tmp_path, monkeypatch, code, raises):
+    import errno
+    tmp, path = tmp_path / "t", tmp_path / "f"; tmp.write_text("new")
+    monkeypatch.setattr(os, "fsync", lambda fd: (_ for _ in ()).throw(OSError(getattr(errno, code), "refused")))
+    with pytest.raises(OSError) if raises else contextlib.nullcontext():
+        platform_ops.replace_durably(tmp, path)
+    assert path.read_text() == "new"
 
 
 def test_port_owner_finds_this_process_listening(free_port):

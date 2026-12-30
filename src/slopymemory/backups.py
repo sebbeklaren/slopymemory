@@ -19,7 +19,7 @@ from . import paths, platform_ops, updates
 from .store import Store
 
 KEEP = 3          # a failed update, the step back and the step forward each add one: the first must survive the others
-STALE_PART_S = 86400                       # a `.part` this old belongs to no pg_dump still writing
+TIMEOUT_S = 600                            # SLOPYMEM_BACKUP_TIMEOUT names another, for a database too large for it
 PG_ROOT = Path("/usr/lib/postgresql")      # Debian layout: one folder per installed major
 
 
@@ -38,14 +38,22 @@ def _file(store: Store) -> Path:
 def recorded(store: Store) -> str | None:
     try:
         return _file(store).read_text(encoding="utf-8").strip()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
+
+
+def forget(store: Store) -> None:
+    """Remove the record: which version last touched the data is not known, so the next start backs up first."""
+    _file(store).unlink(missing_ok=True)
 
 
 def before_start(store: Store) -> None:
     """Called under the store's start lock, just before its server is started: back up and record when the data was
     left by another version. The installed version is read again after the backup, which takes time: a package
     replaced meanwhile is what the server would run. BackupFailed or NotRecorded: the server must not be started."""
+    for left in (paths.backups_dir() / store.name).glob("*.part"):
+        with contextlib.suppress(OSError):          # its launcher is gone, or we would not have the lock: never finished
+            left.unlink()
     for _ in range(3):
         version = updates.installed()
         if recorded(store) == version:
@@ -113,37 +121,49 @@ def _made(f: Path) -> float:
     return f.stat().st_mtime
 
 
+def _dumps(folder: Path) -> list[tuple[float, Path]]:
+    """Every dump there with its time, newest first; a file whose time cannot be read (a dangling link) is no dump."""
+    found = []
+    for f in folder.glob("*.dump"):
+        with contextlib.suppress(OSError):
+            found.append((_made(f), f))
+    return sorted(found, reverse=True)
+
+
 def _new_name(folder: Path, version: str | None) -> Path:
     """Always later than every dump there, so a clock that stepped back neither names one twice nor has the newest
     dump removed as the oldest."""
-    at = max([int(time.time()), *(int(_made(f)) + 1 for f in folder.glob("*.dump"))])
+    at = max([int(time.time()), *(int(made) + 1 for made, _ in _dumps(folder))])
     left_by = version if version and re.fullmatch(r"[\w.+-]{1,64}", version) else "unknown"
     return folder / f"{left_by}-{datetime.fromtimestamp(at, timezone.utc):%Y%m%dT%H%M%S}Z.dump"
 
 
 def prune(store: Store) -> None:
     """Remove all but the newest KEEP dumps."""
-    for old in sorted((paths.home() / "backups" / store.name).glob("*.dump"), key=_made, reverse=True)[KEEP:]:
+    for _, old in _dumps(paths.backups_dir() / store.name)[KEEP:]:
         with contextlib.suppress(OSError):
             old.unlink()
+
+
+def _timeout_s() -> float:
+    with contextlib.suppress(ValueError):
+        if 0 < (told := float(os.environ.get("SLOPYMEM_BACKUP_TIMEOUT", ""))) < float("inf"):
+            return told
+    return TIMEOUT_S
 
 
 def dump(store: Store, run=subprocess.run) -> Path:
     """Dump the store's database into a new file. Raises BackupFailed, leaving no partial file."""
     exe = _binary(store)
-    folder = paths.home() / "backups" / store.name
+    folder, timeout, final = paths.backups_dir() / store.name, _timeout_s(), None
     # a name of its own: a launcher killed alone leaves its pg_dump writing while the next one starts another
     tmp = folder / f"{secrets.token_hex(8)}.part"
     try:
         folder.mkdir(parents=True, exist_ok=True)
-        for left in folder.glob("*.part"):
-            with contextlib.suppress(OSError):
-                if time.time() - left.stat().st_mtime > STALE_PART_S:
-                    left.unlink()
         # a passfile by a relative name, beside it (libpq on Windows loses a non-ASCII path to it)
         conninfo, cwd = platform_ops.pg_tool_conninfo(store.server_env()["DATABASE_URL"])
         r = run([exe, "-Fc", "-f", str(tmp), "-d", conninfo], capture_output=True, text=True, encoding="utf-8",
-                errors="replace", timeout=600, **platform_ops.no_window_kwargs(), **({"cwd": cwd} if cwd else {}))
+                errors="replace", timeout=timeout, **platform_ops.no_window_kwargs(), **({"cwd": cwd} if cwd else {}))
         if r.returncode != 0:
             lines = (r.stderr or "").strip().splitlines()
             raise BackupFailed(lines[0] if lines else f"pg_dump exited with code {r.returncode}")
@@ -151,8 +171,12 @@ def dump(store: Store, run=subprocess.run) -> Path:
         final = _new_name(folder, recorded(store))
         platform_ops.replace_durably(tmp, final)
     except subprocess.TimeoutExpired:
-        raise BackupFailed("pg_dump did not finish within 600 s") from None
+        raise BackupFailed(f"pg_dump did not finish within {timeout:g} s (SLOPYMEM_BACKUP_TIMEOUT=<seconds> gives it "
+                           f"longer)") from None
     except OSError as e:
+        if final is not None:                       # in place, but perhaps not on disk: one refused start, one file more
+            with contextlib.suppress(OSError):
+                final.unlink(missing_ok=True)
         raise BackupFailed(f"pg_dump could not run or its file could not be kept: {e}") from e
     finally:
         tmp.unlink(missing_ok=True)

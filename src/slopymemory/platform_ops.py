@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import csv
+import errno
 import hashlib
 import json
 import os
@@ -18,6 +19,7 @@ import secrets
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -877,7 +879,7 @@ def set_owner_only(fd: int, mode: int) -> None:
 
 def replace_durably(tmp: Path, path: Path) -> None:
     """`os.replace` that has reached the disk when it returns, so the new name survives a power loss. Linux: the
-    rename, then an fsync of the directory. Windows cannot open a directory to fsync it: the rename itself is asked
+    rename, then an fsync of the directory (skipped where the file system has none for a directory). Windows cannot open a directory to fsync it: the rename itself is asked
     to write through."""
     if IS_WINDOWS:
         import ctypes
@@ -893,8 +895,27 @@ def replace_durably(tmp: Path, path: Path) -> None:
     fd = os.open(path.parent, os.O_RDONLY)
     try:
         os.fsync(fd)
+    except OSError as e:
+        if e.errno not in (errno.EINVAL, errno.EBADF, errno.ENOTSUP):
+            raise
     finally:
         os.close(fd)
+
+
+def port_taken(port: int) -> bool:
+    """Whether something listens on 127.0.0.1:port, also when it answers nothing. Linux: by connecting, which needs no
+    `ss` and sees another user's program too. Windows takes seconds to refuse a connection: the port table is read."""
+    if IS_WINDOWS:
+        return port_owner(port) is not None
+    with socket.socket() as s:
+        s.settimeout(0.5)
+        try:
+            s.connect(("127.0.0.1", port))
+        except TimeoutError:                        # its queue is full: there, and stuck
+            return True
+        except OSError:
+            return False
+        return True
 
 
 def port_owner(port: int) -> int | None:

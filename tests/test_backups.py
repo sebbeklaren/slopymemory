@@ -1,4 +1,4 @@
-import re, shlex, subprocess, sys, os, time
+import errno, re, shlex, subprocess, sys, os, threading, time
 from pathlib import Path
 import pytest
 from slopymemory import backups, paths, platform_ops, server, updates
@@ -29,12 +29,15 @@ def pg_dump_on_path(fake_pg_dump):
     return fake_pg_dump
 
 
-def _up_script(tmp_home):
+def _up_script(tmp_home, stall="never"):
+    """A server that answers at once; while the file `stall` exists it holds its port and answers nothing."""
     f = tmp_home / "up.py"
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text("import os,http.server\n"
+    f.write_text("import os,time,http.server\n"
                  "class H(http.server.BaseHTTPRequestHandler):\n"
-                 "    def do_GET(s): s.send_response(406); s.end_headers()\n"
+                 "    def do_GET(s):\n"
+                 f"        while os.path.exists({str(stall)!r}): time.sleep(0.05)\n"
+                 "        s.send_response(406); s.end_headers()\n"
                  "    def log_message(s,*a): pass\n"
                  "http.server.HTTPServer(('127.0.0.1', int(os.environ['AM_MCP_PORT'])), H).serve_forever()\n")
     return f
@@ -125,7 +128,7 @@ def test_a_failed_backup_refuses_the_start_with_the_reason_and_marks_nothing(tmp
     monkeypatch.setattr(server, "spawn_detached", lambda s: spawned.append(s))
     with pytest.raises(server.ServerNotUp) as e:
         server.ensure_up(st, deadline_s=2)
-    assert "pg_dump not found on PATH" in str(e.value) and "not started on the new code" in str(e.value)
+    assert "pg_dump not found on PATH" in str(e.value) and f"not started on {updates.installed()} " in str(e.value)
     assert "SETUP.md#update" in str(e.value)
     assert spawned == [] and not (st.path() / "code-version").exists()
 
@@ -188,8 +191,9 @@ def test_an_adopted_dsn_with_its_own_passfile_reaches_pg_dump_as_it_is(tmp_home,
 def migrating(tmp_home, free_port, tmp_path, monkeypatch):
     """A store last started on 0.0.1 whose database is one file: pg_dump copies it, and the new version's server changes
     it to what `writes` holds before it answers, as a schema change does. While `crash` exists the server exits there;
-    else it answers two seconds later."""
+    else it answers `wait` (two) seconds later, and holds its port without an answer while `stall` exists."""
     data, crash, bin_dir = tmp_path / "database", tmp_path / "crash", tmp_path / "copying_pg_bin"
+    wait, stall = tmp_path / "wait", tmp_path / "stall"; wait.write_text("2")
     data.write_text("pre-update")
     writes = tmp_path / "writes"; writes.write_text("changed by the new version")
     bin_dir.mkdir()
@@ -201,13 +205,17 @@ def migrating(tmp_home, free_port, tmp_path, monkeypatch):
     st = _store(tmp_home, free_port)
     st.path().mkdir(parents=True, exist_ok=True)
     (st.path() / "code-version").write_text("0.0.1\n")
-    up = _up_script(tmp_home)
-    up.write_text(f"import os, sys, time\nopen({str(data)!r}, 'w').write(open({str(writes)!r}).read())\n"
-                  f"if os.path.exists({str(crash)!r}): sys.exit(3)\ntime.sleep(2)\n" + up.read_text())
+    up = _up_script(tmp_home, stall)
+    up.write_text(f"import os, sys, time\nwait = float(open({str(wait)!r}).read())\nopen({str(data)!r}, 'w').write(open({str(writes)!r}).read())\n"
+                  f"if os.path.exists({str(crash)!r}): sys.exit(3)\ntime.sleep(wait)\n" + up.read_text())
     cmd = [sys.executable, str(up)]
     monkeypatch.setattr(server, "server_command", lambda s: cmd)
-    st.cmd, st.data, st.crash, st.writes = cmd, data, crash, writes
+    st.cmd, st.data, st.crash, st.writes, st.wait, st.stall, st.started = cmd, data, crash, writes, wait, stall, []
+    spawn = server.spawn_detached
+    monkeypatch.setattr(server, "spawn_detached", lambda s: (st.started.append(p := spawn(s)), p)[1])
     yield st
+    stall.unlink(missing_ok=True)
+    _until(lambda: all(p.poll() is not None or server.probe(st.port) for p in st.started))
     server.stop(st)
 
 
@@ -217,9 +225,9 @@ def _dumps(st) -> list[tuple[str, str]]:
         (paths.home() / "backups" / st.name).glob("*.dump"), key=lambda f: f.name.rsplit("-", 1)[-1])]
 
 
-def _start(st, monkeypatch, version, writes, dies=False, deadline_s=30):
+def _start(st, monkeypatch, version, writes, dies=False, deadline_s=30, wait=2):
     """One start on `version`, whose server changes the data to `writes`. True when it answered in time."""
-    st.writes.write_text(writes)
+    st.writes.write_text(writes); st.wait.write_text(str(wait))
     st.crash.touch() if dies else st.crash.unlink(missing_ok=True)
     monkeypatch.setattr(updates, "installed", lambda: version)
     try:
@@ -265,14 +273,14 @@ def test_starting_again_after_the_new_server_died_does_not_cost_the_pre_update_b
     assert _dumps(migrating) == [("0.0.1", "pre-update")]
 
 
-def test_a_dump_removes_only_part_files_no_dump_can_still_be_writing(tmp_home, free_port, pg_dump_on_path):
+def test_what_cut_short_dumps_left_is_removed_at_the_next_start_also_without_a_dump(tmp_home, free_port, pg_dump_on_path):
+    """Under the start lock no dump of anyone else's can still be finished: its launcher is gone."""
     st = _store(tmp_home, free_port)
     folder = tmp_home / "backups" / "s"; folder.mkdir(parents=True)
-    old, fresh = folder / "0.0.1.dump.part", folder / "0.0.1.dump.abcd.part"
-    old.touch(); fresh.touch()
-    os.utime(old, (time.time() - 2 * 86400,) * 2)
-    out = backups.dump(st, run=FakeRun())
-    assert sorted(folder.iterdir()) == sorted([out, fresh])
+    for _ in range(2):                                            # the first makes a dump, the second has no need to
+        (folder / "abcd.part").touch()
+        backups.before_start(st)
+        assert [f.suffix for f in folder.iterdir()] == [".dump"]
 
 
 def test_the_dump_and_then_the_record_are_on_disk_before_the_server_starts(tmp_home, free_port, monkeypatch, pg_dump_on_path):
@@ -412,3 +420,124 @@ def test_a_record_that_landed_although_writing_it_failed_keeps_its_backup(tmp_ho
     with pytest.raises(backups.NotRecorded, match="sync refused"):
         backups.before_start(st)
     assert backups.recorded(st) == updates.installed() and len(_dumps(st)) == 1
+
+
+def _give_up(st, monkeypatch, version, writes, wait):
+    """A start whose server is still loading when its launcher gives up."""
+    assert not _start(st, monkeypatch, version, writes, deadline_s=0.5, wait=wait)
+    _until(lambda: st.data.read_text() == writes)
+
+
+def test_a_server_that_stalls_is_waited_for_not_replaced(migrating, monkeypatch):
+    """The package is already the new one, the old server holds its port and does not answer for a moment."""
+    assert _start(migrating, monkeypatch, "0.0.1", "by 0.0.1", wait=0)
+    migrating.stall.touch()
+    timer = threading.Timer(2, migrating.stall.unlink); timer.start()
+    assert _start(migrating, monkeypatch, "0.0.2", "changed by 0.0.2")
+    timer.join()
+    assert len(migrating.started) == 1 and _dumps(migrating) == [] and backups.recorded(migrating) == "0.0.1"
+    migrating.data.write_text("weeks of 0.0.1 data"); server.stop(migrating)
+    assert _start(migrating, monkeypatch, "0.0.2", "changed by 0.0.2")
+    assert _dumps(migrating) == [("0.0.1", "weeks of 0.0.1 data")]
+
+
+def test_a_server_that_never_answers_is_named_and_nothing_is_started(migrating, monkeypatch):
+    assert _start(migrating, monkeypatch, "0.0.1", "by 0.0.1", wait=0)
+    migrating.stall.touch()
+    monkeypatch.setattr(updates, "installed", lambda: "0.0.2")
+    with pytest.raises(server.ServerNotUp) as e:
+        server.ensure_up(migrating, deadline_s=1.5)
+    assert f"pid {server.pid_on_port(migrating.port)}" in str(e.value) and "does not answer" in str(e.value)
+    assert f"port {migrating.port}" in str(e.value) and "SETUP.md#servers" in str(e.value)
+    assert len(migrating.started) == 1 and _dumps(migrating) == [] and backups.recorded(migrating) == "0.0.1"
+
+
+def test_a_stalled_server_that_goes_away_is_replaced(migrating, monkeypatch):
+    assert _start(migrating, monkeypatch, "0.0.1", "by 0.0.1", wait=0)
+    migrating.stall.touch()
+    pid = server.pid_on_port(migrating.port)
+    timer = threading.Timer(1.5, lambda: (platform_ops.stop_process(pid), migrating.stall.unlink())); timer.start()
+    assert _start(migrating, monkeypatch, "0.0.2", "changed by 0.0.2")
+    timer.join()
+    assert _dumps(migrating) == [("0.0.1", "by 0.0.1")] and backups.recorded(migrating) == "0.0.2"
+
+
+def test_an_older_server_that_took_the_port_first_is_backed_up_before_the_next_start(migrating, monkeypatch):
+    """The old server's start was given up on; the new one, started meanwhile, finds the port taken."""
+    _give_up(migrating, monkeypatch, "0.0.1", "by 0.0.1", wait=3)
+    assert _start(migrating, monkeypatch, "0.0.2", "schema of 0.0.2", wait=6)       # answered by 0.0.1
+    assert backups.recorded(migrating) is None
+    assert "another version" in migrating.log_file().read_text(errors="replace")
+    _until(lambda: migrating.started[1].poll() is not None)                         # 0.0.2 dies on the port
+    migrating.data.write_text("weeks of 0.0.1 data"); server.stop(migrating)
+    assert _start(migrating, monkeypatch, "0.0.2", "changed by 0.0.2")
+    assert _dumps(migrating)[-1] == ("unknown", "weeks of 0.0.1 data")
+
+
+def test_an_older_server_that_comes_up_after_the_new_one_died_is_backed_up_too(migrating, monkeypatch):
+    """Nothing held the port when the new server's start ended: the stop is where the older one is seen."""
+    _give_up(migrating, monkeypatch, "0.0.1", "by 0.0.1", wait=6)
+    assert not _start(migrating, monkeypatch, "0.0.2", "schema of 0.0.2", dies=True)
+    assert backups.recorded(migrating) == "0.0.2"
+    _until(lambda: server.probe(migrating.port))
+    migrating.data.write_text("weeks of 0.0.1 data"); server.stop(migrating)
+    assert _start(migrating, monkeypatch, "0.0.2", "changed by 0.0.2")
+    assert _dumps(migrating)[-1] == ("unknown", "weeks of 0.0.1 data")
+
+
+def test_a_slow_start_overtaken_by_its_own_retry_keeps_the_record(migrating, monkeypatch):
+    """Same version both times: a dump at every start of a slow machine would push out the good ones."""
+    _give_up(migrating, monkeypatch, "0.0.1", "by 0.0.1", wait=3)
+    assert _start(migrating, monkeypatch, "0.0.1", "by 0.0.1", wait=6)
+    _until(lambda: migrating.started[1].poll() is not None)
+    server.stop(migrating)
+    assert backups.recorded(migrating) == "0.0.1" and _dumps(migrating) == []
+
+
+def test_stopping_the_old_server_after_an_update_keeps_the_name_of_its_version(migrating, monkeypatch):
+    assert _start(migrating, monkeypatch, "0.0.1", "by 0.0.1", wait=0)
+    monkeypatch.setattr(updates, "installed", lambda: "0.0.2")
+    server.stop(migrating)
+    assert backups.recorded(migrating) == "0.0.1"
+
+
+def test_a_dump_whose_folder_cannot_be_synced_is_not_both_refused_and_kept(tmp_home, free_port, monkeypatch, pg_dump_on_path):
+    st = _store(tmp_home, free_port)
+    real = platform_ops.replace_durably
+
+    def replace(tmp, path):
+        real(tmp, path)
+        raise OSError(errno.EIO, "sync failed")
+
+    monkeypatch.setattr(platform_ops, "replace_durably", replace)
+    with pytest.raises(backups.BackupFailed, match="sync failed"):
+        backups.dump(st)
+    assert list((tmp_home / "backups" / "s").iterdir()) == []
+
+
+def test_a_record_that_is_not_text_reads_as_unknown(tmp_home, free_port, pg_dump_on_path):
+    st = _store(tmp_home, free_port)
+    (st.path() / "code-version").write_bytes(b"\xff\xfe0")
+    backups.before_start(st)
+    assert [v for v, _ in _dumps(st)] == ["unknown"] and backups.recorded(st) == updates.installed()
+
+
+@pytest.mark.linux_only                        # a symlink needs a privilege on Windows
+def test_a_dump_that_is_a_dangling_link_stops_nothing(tmp_home, free_port, pg_dump_on_path):
+    st = _store(tmp_home, free_port)
+    folder = tmp_home / "backups" / "s"; folder.mkdir(parents=True)
+    (folder / "old.dump").symlink_to(tmp_home / "nowhere")
+    backups.before_start(st)
+    assert backups.recorded(st) == updates.installed()
+
+
+def test_the_time_a_dump_may_take_is_a_setting_and_the_refusal_names_it(tmp_home, free_port, monkeypatch, pg_dump_on_path):
+    st = _store(tmp_home, free_port)
+
+    def run(cmd, **kw):
+        raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+
+    for told, used in (("3600", "3600"), ("soon", "600"), ("-1", "600"), ("nan", "600")):
+        monkeypatch.setenv("SLOPYMEM_BACKUP_TIMEOUT", told)
+        with pytest.raises(backups.BackupFailed, match=f"within {used} s.*SLOPYMEM_BACKUP_TIMEOUT"):
+            backups.dump(st, run=run)

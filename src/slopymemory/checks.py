@@ -252,9 +252,9 @@ def _harnesses() -> Finding:
 
 def _space() -> Finding:
     root = paths.home()
-    # Store data = the state dirs, the logs, an embedded Postgres, and the files each store's env names
+    # Store data = the state dirs, the logs, an embedded Postgres, the backups, and the files each store's env names
     # (adopted stores keep theirs elsewhere). The venv is measured separately: it is the install, not data.
-    data_paths = [paths.stores_dir(), paths.logs_dir(), paths.embedded_pg_dir()]
+    data_paths = [paths.stores_dir(), paths.logs_dir(), paths.embedded_pg_dir(), paths.backups_dir()]
     for st in all_stores():
         data_paths += st.state_paths()
     data_total = measure(data_paths)

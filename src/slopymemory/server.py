@@ -2,12 +2,13 @@
 outlive the session), wait for it under a start lock (two launchers → one server), stop it on request.
 The server binds its port only after the embedder is loaded, so "answers HTTP" means "ready"."""
 from __future__ import annotations
+import contextlib
 import http.client
 import os
 import signal                                   # `os` and `signal`: tests reach SIGTERM and kill through us
 import subprocess
 import time
-from . import backups, paths, platform_ops
+from . import backups, paths, platform_ops, updates
 from .embedded_pg import EmbeddedPostgres
 from .provision import InitRefused
 from .store import Store
@@ -17,6 +18,7 @@ SERVER_MODULE = "agent_memory.mcp.server"
 # dominated by the embedder load. Deadline = 3× that, floored at 60 s, so a slow disk or a first
 # model fetch does not read as a failure.
 DEADLINE_S = 60.0
+VERSION_ENV = "SLOPYMEM_SERVER_VERSION"        # in a server's environment: the version that started it (0.7.0 and older: none)
 
 
 class ServerNotUp(RuntimeError):
@@ -31,6 +33,15 @@ def _timed_out(store: Store, seconds: float) -> ServerNotUp:
 def _died(store: Store, returncode: int) -> ServerNotUp:
     return ServerNotUp(f"store {store.name}: server exited with code {returncode} before it answered — "
                        f"last log lines: {log_tail(store)} — log: {store.log_file()} — see SETUP.md#servers")
+
+
+def _silent(store: Store, seconds: float) -> ServerNotUp:
+    pid = None
+    with contextlib.suppress(RuntimeError):         # no `ss`: said without the pid
+        pid = pid_on_port(store.port)
+    who = "a program" if pid is None else f"a server (pid {pid})" if _owns(pid, store) else f"another program (pid {pid})"
+    return ServerNotUp(f"store {store.name}: {who} holds port {store.port} but does not answer after {seconds:.0f}s; nothing "
+                       f"was started; log: {store.log_file()} — see SETUP.md#servers")
 
 
 def log_tail(store: Store, lines: int = 5) -> str:
@@ -73,13 +84,37 @@ def spawn_detached(store: Store):
     reported at once, with its exit code."""
     store.log_file().parent.mkdir(parents=True, exist_ok=True)
     store.path().mkdir(parents=True, exist_ok=True)
-    env = {**os.environ, **store.server_env()}
+    env = {**os.environ, **store.server_env(), VERSION_ENV: updates.installed()}
     p = platform_ops.popen_outside_session(paths.home(), f"store-{store.name}", server_command(store), env=env,
                                            cwd=store.path(), log=store.log_file(), ready_port=store.port,
-                                           wait_s=DEADLINE_S, keep_env=tuple(store.server_env()))
+                                           wait_s=DEADLINE_S, keep_env=(*store.server_env(), VERSION_ENV))
     if isinstance(p, subprocess.Popen):
         _spawned[p.pid] = p
     return p
+
+
+def _check_record(store: Store) -> None:
+    """The record says the installed version may have touched the data last. When the server on the port was started by
+    another version, that one goes on writing: the record is removed, or the next start would make no backup."""
+    version = updates.installed()
+    if backups.recorded(store) != version:          # the next start backs up as it is
+        return
+    try:
+        pid = pid_on_port(store.port)
+    except RuntimeError:                            # no `ss`: not known
+        return
+    if pid is None or not _owns(pid, store):
+        return
+    env = platform_ops.environ(pid)                 # inherited, so also right for a venv's child interpreter on Windows
+    if f"{VERSION_ENV}={version} " in env or env.startswith("(unreadable"):
+        return
+    try:
+        backups.forget(store)
+        done = "the record of the version is removed, the next start backs the database up first"
+    except OSError as e:
+        done = f"the record of the version could not be removed, so the next start makes no backup: {e}"
+    platform_ops.note_start(store.log_file(), f"port {store.port} is served by pid {pid}, started by another version than "
+                                              f"{version}: {done}")
 
 
 def ensure_up(store: Store, deadline_s: float = DEADLINE_S) -> None:
@@ -87,32 +122,43 @@ def ensure_up(store: Store, deadline_s: float = DEADLINE_S) -> None:
         return
     store.path().mkdir(parents=True, exist_ok=True)
     with platform_ops.locked(store.lock_file()):     # the second caller waits here while the first starts
-        p = None
-        if not probe(store.port):
-            if store.postgres == "embedded":          # the server's database must be answering before the server is
-                try:
-                    EmbeddedPostgres(paths.embedded_pg_dir()).ensure_running()
-                except InitRefused as e:              # names the tool's reason and #postgres; the store is added here
-                    raise ServerNotUp(f"store {store.name}: {e}") from e
-            # Backed up and recorded before the server runs, not once it answers: from its start on it may change the
-            # data, also when this process is killed or gives up before then.
-            try:
-                backups.before_start(store)
-            except backups.BackupFailed as e:
-                raise ServerNotUp(f"store {store.name}: not started on the new code — the backup failed: {e} "
-                                  f"— see SETUP.md#update") from e
-            except backups.NotRecorded as e:
-                raise ServerNotUp(f"store {store.name}: not started — the version about to run could not be recorded: {e} "
-                                  f"— see SETUP.md#update") from e
-            p = spawn_detached(store)
         t0 = time.monotonic()
-        while time.monotonic() - t0 < deadline_s:
-            if probe(store.port):
-                return
-            if p is not None and p.poll() is not None:
-                raise _died(store, p.returncode)
+        while not probe(store.port):
+            if not platform_ops.port_taken(store.port):
+                break
+            # A server that is up but slow (a suspend, swap, load). One started beside it would change the data under it.
+            if time.monotonic() - t0 >= deadline_s:
+                raise _silent(store, deadline_s)
             time.sleep(0.25)
-        raise _timed_out(store, deadline_s)
+        else:
+            return
+        if store.postgres == "embedded":              # the server's database must be answering before the server is
+            try:
+                EmbeddedPostgres(paths.embedded_pg_dir()).ensure_running()
+            except InitRefused as e:                  # names the tool's reason and #postgres; the store is added here
+                raise ServerNotUp(f"store {store.name}: {e}") from e
+        # Backed up and recorded before the server runs, not once it answers: from its start on it may change the
+        # data, also when this process is killed or gives up before then.
+        try:
+            backups.before_start(store)
+        except backups.BackupFailed as e:
+            raise ServerNotUp(f"store {store.name}: not started on {updates.installed()} — the backup failed: {e} "
+                              f"— see SETUP.md#update") from e
+        except backups.NotRecorded as e:
+            raise ServerNotUp(f"store {store.name}: not started — the version about to run could not be recorded: {e} "
+                              f"— see SETUP.md#update") from e
+        p = spawn_detached(store)
+        t0 = time.monotonic()
+        try:
+            while time.monotonic() - t0 < deadline_s:
+                if probe(store.port):
+                    return
+                if p.poll() is not None:
+                    raise _died(store, p.returncode)
+                time.sleep(0.25)
+            raise _timed_out(store, deadline_s)
+        finally:
+            _check_record(store)                      # another server may have taken the port meanwhile
 
 
 def pid_on_port(port: int) -> int | None:
@@ -142,6 +188,7 @@ def stop(store: Store, wait_s: float = 10.0) -> bool:
             return False
         raise RuntimeError(f"store {store.name}: port {store.port} is held by pid {pid}, which is not this store's "
                            f"server (command: {platform_ops.cmdline(pid).strip()[:120]}); not signalled — see SETUP.md#servers")
+    _check_record(store)            # an older server may have come up after a newer one's start had failed
     platform_ops.stop_process(pid)
     t0 = time.monotonic()
     while time.monotonic() - t0 < wait_s:
