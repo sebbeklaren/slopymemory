@@ -229,6 +229,8 @@ def _servers() -> Finding:
             rows.append(f"{st.name}: port {st.port} {'up' if up else 'down'}" + (f" (pid {pid})" if pid else ""))
             if why := refused(st):
                 bad = True; rows[-1] += f" — it refused its database, nothing is read or written: {why}"
+            if pid and up and srv.port_holder(st)[1] is False:
+                bad = True; rows[-1] += " — which is not this store's server; no session is connected to it"
             if pid and not up:
                 bad = True; rows[-1] += " — a process holds the port but does not answer HTTP"
             # Windows: the Scheduled Task that starts it (None on Linux); a start without it falls back and says so

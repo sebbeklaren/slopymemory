@@ -177,6 +177,12 @@ delete the file while a server runs: a second one could then start beside it.
   found in the list of processes instead, and waited for in the same way.
 - **Changing a store's paths or port in its `store.toml`:** stop the store first. Afterwards `slopymem stop` no longer takes the
   running server for this store's.
+- **"is served by pid …, which is not this store's server"**, from a tool's reply or `slopymem start`: another program answers on the
+  store's port, most often a store of a second slopymemory home (each home gives out ports from 8780 up). The session was not
+  connected to it, so nothing was read or written there. End that process, or set another `port` in this store's `store.toml`.
+  The same message comes when you changed the store's paths while its server ran: put them back and run `slopymem stop`.
+  When the process cannot be looked up (another user's, or `ss` is missing), it is taken for this store's server, and the
+  store's log says so.
 - **"the saves buffered before the first fit: …"** in the log: a new store keeps its first saves in a file until there are enough
   to compute their positions. At each start the server compares that file with the database, and finishes what an earlier
   server was ended in the middle of. The line says what it found and did. Nothing to do.

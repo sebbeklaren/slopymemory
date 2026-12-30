@@ -188,9 +188,27 @@ def _comes_up(store: Store, p, until: float, deadline_s: float) -> bool:
         time.sleep(0.25)
 
 
+def _refuse_anothers(store: Store) -> int | None:
+    """The port answers: the pid of the store's server, None when whose it is cannot be told (another OS user, no `ss`),
+    which is said and taken for ours. ServerNotUp when it is known not to be: a session would read and write there."""
+    pid, ours = port_holder(store)
+    if ours is None:
+        platform_ops.note_start(store.log_file(), f"which process answers on port {store.port} cannot be told; it is taken for "
+                                                  f"this store's server")
+        return None
+    if ours:
+        return pid
+    folder = _state_folder(pid)
+    raise ServerNotUp(f"store {store.name}: port {store.port} is served by pid {pid}, which is not this store's server (command: "
+                      f"{platform_ops.cmdline(pid).strip()[:120]}" + (f"; its store's folder: {folder}" if folder else "") +
+                      f"); this session was not connected to it. `slopymem doctor` shows the ports; end that process, or give "
+                      f"this store another port in its store.toml — see SETUP.md#servers")
+
+
 def ensure_up(store: Store, deadline_s: float = DEADLINE_S) -> None:
+    """The store's own server answers on its port when this returns. One look at who owns the port each time."""
     if probe(store.port):
-        _check_record(store)
+        _check_record(store, _refuse_anothers(store))
         return
     if not Store.exists(store.name):                 # before the lock: its file would make the folder again
         raise _removed(store)
@@ -207,7 +225,7 @@ def ensure_up(store: Store, deadline_s: float = DEADLINE_S) -> None:
             # One of its servers may be there without an answer: up but slow (a suspend, swap, load), still loading, or
             # stopped and not yet ended. One started beside it would change the data under it.
             if platform_ops.port_taken(store.port):
-                if waited >= deadline_s or waited >= FOREIGN_S and _foreign(store):
+                if waited >= deadline_s or waited >= FOREIGN_S and port_holder(store)[1] is False:
                     raise _silent(store, waited)
             else:
                 try:
@@ -224,13 +242,14 @@ def ensure_up(store: Store, deadline_s: float = DEADLINE_S) -> None:
                     t0, started = t0 + time.monotonic() - at if started else time.monotonic(), True
                     try:
                         if up := _comes_up(store, p, t0 + deadline_s, deadline_s):
+                            _refuse_anothers(store)
                             return
                     finally:
                         if up is not False:           # up, or an error: another server may have taken the port meanwhile
                             _check_record(store)
                     _put_back(store, before)
             time.sleep(0.25)
-        _check_record(store)
+        _check_record(store, _refuse_anothers(store))
 
 
 def pid_on_port(port: int) -> int | None:
@@ -290,15 +309,18 @@ def loading(store: Store) -> tuple[bool, int | None]:
     return pid is not None, pid
 
 
-def _foreign(store: Store) -> bool:
-    """Whether the port is known to be held by a program that is not this store's server. False when it cannot be told."""
+def port_holder(store: Store) -> tuple[int | None, bool | None]:
+    """Who holds the store's port, and whether that is the store's server; None for what cannot be told."""
     try:
         pid = pid_on_port(store.port)
-    except RuntimeError:                            # no `ss`
-        return False
-    if pid is None or platform_ops.cmdline(pid).startswith("(unreadable") or platform_ops.environ(pid).startswith("(unreadable"):
-        return False
-    return not _owns(pid, store)
+    except (RuntimeError, OSError):                 # no `ss`; Windows: the lookup was refused
+        return None, None
+    if pid is None:
+        return None, None
+    command = platform_ops.cmdline(pid)             # empty: it has just ended
+    if not command.strip() or command.startswith("(unreadable") or platform_ops.environ(pid).startswith("(unreadable"):
+        return pid, None
+    return pid, _owns(pid, store)
 
 
 def _has_ended(store: Store, pid: int) -> bool:

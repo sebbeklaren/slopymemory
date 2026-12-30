@@ -417,6 +417,67 @@ def test_another_homes_server_on_our_port_is_not_ended(st, other_home):
     assert _runs(st.others[0])
 
 
+def _others_answers(st, other_home):
+    """The other home's server is up on the port, and serves its own store."""
+    pid = _other(other_home, other_home.lock, "PID 9.9.9", 0, "serves", None, server.SERVER_MODULE)
+    for _ in range(100):
+        if server.probe(st.port): break
+        time.sleep(0.05)
+    return pid
+
+
+def _refused(st, other_home, pid, starts=0):
+    with pytest.raises(server.ServerNotUp) as e:
+        server.ensure_up(st, deadline_s=20)
+    said = str(e.value)
+    assert f"pid {pid}" in said and "not this store's server" in said and str(other_home.lock.parent) in said
+    assert "slopymem doctor" in said and "another port" in said and "SETUP.md#servers" in said
+    assert len(st.starts) == starts and _runs(st.others[0])
+
+
+@pytest.mark.parametrize("looks", [0, 2])
+def test_a_start_does_not_take_another_homes_server_on_the_port_for_its_own(st, other_home, monkeypatch, looks):
+    """Its memories would be read and written in the other home's store. Also when it answers only at a later look."""
+    pid = _others_answers(st, other_home)
+    probe, left = server.probe, [None] * looks
+    monkeypatch.setattr(server, "probe", lambda port, *a: probe(port, *a) if not left else bool(left.pop()))
+    _refused(st, other_home, pid)
+    assert backups.recorded(st) == "0.0.1"
+
+
+def test_nor_when_it_takes_the_port_while_our_own_server_loads(st, other_home, monkeypatch):
+    def spawn(store):
+        st.starts.append(1); st.pid = _others_answers(st, other_home)
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], stdout=subprocess.PIPE)
+        st.others.append(p)
+        return p
+    monkeypatch.setattr(server, "spawn_detached", spawn)
+    with pytest.raises(server.ServerNotUp, match="not this store's server"):
+        server.ensure_up(st, deadline_s=20)
+    assert len(st.starts) == 1
+
+
+@pytest.mark.parametrize("owner", ["unknown", "no ss", "unreadable"])
+def test_an_answer_whose_process_cannot_be_told_is_taken_for_ours_and_said(st, other_home, monkeypatch, owner):
+    _others_answers(st, other_home)
+    if owner == "unreadable":
+        monkeypatch.setattr(platform_ops, "cmdline", lambda pid: "(unreadable: no access)")
+    else:
+        def look(port):
+            if owner == "no ss": raise RuntimeError("ss not found")
+        monkeypatch.setattr(server, "pid_on_port", look)
+    server.ensure_up(st)
+    said = [l for l in st.log_file().read_text().splitlines() if "cannot be told" in l]
+    assert not st.starts and len(said) == 1 and str(st.port) in said[0]
+
+
+def test_the_doctor_names_another_homes_server_on_the_port(st, other_home):
+    from slopymemory import checks
+    pid = _others_answers(st, other_home)
+    got = checks.by_id("servers").run()
+    assert not got.ok and f"pid {pid}" in got.detail and "not this store's server" in got.detail
+
+
 @pytest.mark.parametrize("buffer", ["m3_buffer.jsonl", None])
 def test_a_relative_buffer_path_is_read_as_the_server_reads_it(st, monkeypatch, buffer):
     """Against the folder the process runs in; without one that can be read, or without the path, it is not known to be ours."""

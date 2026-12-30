@@ -18,6 +18,8 @@ Restart your stores: `slopymem stop <name>` then `slopymem start <name>` (an aut
   same port.
 - Fixed: `slopymem remove` lets no session start the store while it is being removed. `slopymem uninstall --data`
   removes no store when one of them cannot be stopped; before, it dropped its database under the running server.
+- Fixed: a session no longer connects to a store of another slopymemory home that uses the same port. Before, it read and saved
+  its memories there. It now says whose the port is, and so does `slopymem doctor`.
 - Fixed: a store starts again when one of its first saves holds a line break such as U+2028. Before, the server ended at
   every start after that save; the memories were still on disk.
 - Fixed: a server that is ended while it places a new store's first memories (on Windows `slopymem stop` does that) no longer
