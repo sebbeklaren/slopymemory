@@ -433,8 +433,8 @@ def _take_the_store() -> None:
     except OSError as e:
         _say(f"memory server: the store's lock file {path} cannot be used ({e}); this server ends without touching the store")
         sys.exit(1)
-    print(f"memory server: another server of this store is running or starting (pid {holder}); this one ends without "
-          "touching the store", flush=True)
+    _say(f"memory server: another server of this store is running or starting (pid {holder}); this one ends without "
+         "touching the store")
     sys.exit(EXIT_STORE_BUSY)
 
 

@@ -1,6 +1,6 @@
 """The installer's verbs (`install-postgres`, `install-model`, `register --detected`) and `uninstall`, against a
 temp home, a fake Postgres and fake harnesses. Nothing here touches the real home, a real harness or the network."""
-import io, os, sys
+import io, os, sys, time
 from pathlib import Path
 import pytest
 from slopymemory import command_link as cl
@@ -272,6 +272,32 @@ def test_uninstall_data_asks_a_third_time_by_name_and_drops_through_each_backend
     assert "system" in fake_pg.asked and "embedded" in fake_pg.asked                # each store's OWN backend
     assert not (tmp_home / "stores").exists() and not (tmp_home / "pg").exists() and not (tmp_home / "venv").exists()
     assert not tmp_home.exists()                                                     # nothing left: the home goes too
+
+
+def test_uninstall_data_lets_no_start_in_between_the_stop_and_the_drop(tmp_home, tmp_path, monkeypatch, fake_pg):
+    """A start that waited meanwhile finds the store gone."""
+    import threading
+    _installed_home(tmp_home, tmp_path, monkeypatch, fake_pg)
+    _fake_harnesses(tmp_path, monkeypatch, [])
+    monkeypatch.setattr(srv, "stop", lambda st: True)
+    monkeypatch.setattr(srv, "spawn_detached", lambda st: said.append("started"))
+    monkeypatch.setattr(srv.backups, "dump", lambda st: said.append("dumped"))
+    monkeypatch.setattr(srv, "EmbeddedPostgres", lambda d: said.append("postgres"))
+    said, waiters, drop = [], [], fake_pg.drop_database
+
+    def start(st):
+        try: srv.ensure_up(st, deadline_s=5)
+        except Exception as e: said.append(str(e))
+
+    def dropping(name):
+        st = Store.load(name.removesuffix("_memory"))
+        waiters.append(t := threading.Thread(target=start, args=(st,))); t.start(); time.sleep(0.5)
+        drop(name)
+    monkeypatch.setattr(fake_pg, "drop_database", dropping)
+    code, out = run(["uninstall", "--data"], stdin="y\ny\ny\n")
+    [t.join(20) for t in waiters]
+    assert code == 0 and len(said) == 2 and all("no longer exists" in s for s in said), said
+    assert not (tmp_home / "stores").exists()
 
 
 def test_uninstall_data_removes_the_embedded_postgres_port_and_password_files(tmp_home, tmp_path, monkeypatch, fake_pg):

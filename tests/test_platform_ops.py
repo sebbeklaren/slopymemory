@@ -910,3 +910,13 @@ def test_a_process_list_that_cannot_be_read_is_none(monkeypatch):
     else:
         monkeypatch.setattr(platform_ops, "_proc_argvs", lambda: (_ for _ in ()).throw(PermissionError("/proc")))
     assert platform_ops.pids_like("x") is None
+
+
+def test_windows_a_venv_s_two_processes_count_as_one(windows, monkeypatch):
+    """Its python.exe starts the interpreter with the same command line: the one that does the work is told."""
+    def process(pid, ppid, *argv):
+        return types.SimpleNamespace(info={"pid": pid, "ppid": ppid, "cmdline": list(argv) or None})
+    listed = [process(10, 1, "py", "-m", "the.server"), process(11, 10, "py", "-m", "the.server"),
+              process(20, 1, "py", "-m", "the.server"), process(30, 20, "other"), process(4, 0)]
+    monkeypatch.setitem(sys.modules, "psutil", types.SimpleNamespace(process_iter=lambda attrs: listed))
+    assert platform_ops.pids_like("the.server") == [11, 20]

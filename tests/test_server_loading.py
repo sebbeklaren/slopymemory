@@ -4,6 +4,7 @@ neither Postgres nor the model is needed."""
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -16,7 +17,8 @@ STAND_IN = r'''
 import http.server, os, sys, time
 from pathlib import Path
 from slopymemory import platform_ops
-lock, hint, silent_s, then = sys.argv[1:5]        # what follows is only there to be read in the command line
+lock, hint, silent_s, then = sys.argv[1:5]
+closed_s = float(os.environ.get("CLOSED_S", 0))   # asked to stop, it closes its port this long before it ends        # what follows is only there to be read in the command line
 if lock != "-":
     assert platform_ops.hold_for_life(Path(lock), hint.replace("PID", str(os.getpid())), 5)
 print(os.getpid(), flush=True)
@@ -25,7 +27,15 @@ if then == "ends": sys.exit(0)
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(s): s.send_response(406); s.end_headers()
     def log_message(s, *a): pass
-http.server.HTTPServer(("127.0.0.1", int(os.environ["AM_MCP_PORT"])), H).serve_forever()
+s = http.server.HTTPServer(("127.0.0.1", int(os.environ["AM_MCP_PORT"])), H)
+if closed_s:
+    import signal
+    def stop(*_): raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, stop)
+try:
+    s.serve_forever()
+except KeyboardInterrupt:
+    s.server_close(); time.sleep(closed_s)
 '''
 # What the launcher starts: exits as a server that found the store taken does, `busy` times; then it serves.
 STARTED = r'''
@@ -59,9 +69,9 @@ def st(tmp_home, free_port, fake_pg_dump, monkeypatch):
 
 def _other(st, lock="", hint="PID 9.9.9", silent_s=120, then="ends", port=None, *more):
     """Another server of the store, one no launcher here started; returns the pid it knows itself by."""
+    env = {**os.environ, **getattr(st, "env_more", {}), "AM_MCP_PORT": str(port or st.port)}
     p = subprocess.Popen([sys.executable, str(st.here / "stand_in.py"), str(lock or st.server_lock()), hint, str(silent_s),
-                          then, *more], stdout=subprocess.PIPE, text=True,
-                         env={**os.environ, "AM_MCP_PORT": str(port or st.port)})
+                          then, *more], stdout=subprocess.PIPE, text=True, env=env)
     st.others.append(p)
     return int(p.stdout.readline())
 
@@ -80,7 +90,7 @@ def test_a_loading_server_is_waited_for_and_named_when_it_does_not_come_up(st):
     with pytest.raises(server.ServerNotUp) as e:
         server.ensure_up(st, deadline_s=1.5)
     assert 1.5 <= time.monotonic() - t0 < 10
-    assert f"(pid {pid}) is still starting after" in str(e.value) and "nothing was started beside it" in str(e.value)
+    assert f"(pid {pid}) is still starting or ending after" in str(e.value) and "nothing was started beside it" in str(e.value)
     assert "SETUP.md#servers" in str(e.value) and _untouched(st)
 
 
@@ -106,7 +116,7 @@ def test_a_held_lock_means_wait_also_when_its_text_names_no_server_of_this_store
     assert server.loading(st) == (True, None)
     with pytest.raises(server.ServerNotUp) as e:
         server.ensure_up(st, deadline_s=1)
-    assert "still starting" in str(e.value) and str(st.server_lock()) in str(e.value) and "(pid" not in str(e.value) and _untouched(st)
+    assert "still starting or ending" in str(e.value) and str(st.server_lock()) in str(e.value) and "(pid" not in str(e.value) and _untouched(st)
 
 
 def test_an_older_server_that_takes_no_lock_is_seen_while_it_loads(st):
@@ -140,7 +150,7 @@ def test_a_lock_file_that_cannot_be_read_is_an_error_with_its_name_and_starts_no
     with pytest.raises(server.ServerNotUp) as e:
         server.ensure_up(st, deadline_s=30)
     assert time.monotonic() - t0 < 10
-    assert str(st.server_lock()) in str(e.value) and "still starting" not in str(e.value) and _untouched(st)
+    assert str(st.server_lock()) in str(e.value) and "still starting or ending" not in str(e.value) and _untouched(st)
 
 
 def test_a_server_that_found_the_store_taken_leaves_the_record_as_it_was(st, monkeypatch):
@@ -185,7 +195,7 @@ def test_the_launcher_and_the_server_mean_the_same_code():
     assert server.EXIT_STORE_BUSY == EXIT_STORE_BUSY == 75
 
 
-def test_a_store_removed_while_a_start_waited_is_not_started_nor_made_again(st):
+def test_a_store_that_is_gone_is_not_started_nor_made_again(st):
     st.toml_file().unlink(); (st.path() / "code-version").unlink(); st.path().rmdir()
     with pytest.raises(server.ServerNotUp) as e:
         server.ensure_up(st, deadline_s=5)
@@ -203,3 +213,173 @@ def test_the_launcher_looks_at_the_file_the_server_locks(tmp_path, monkeypatch, 
     told = subprocess.run([sys.executable, "-c", "from agent_memory import durability as d; print(d.server_lock().absolute())"],
                           env={**os.environ, **s.server_env()}, cwd=s.path(), capture_output=True, text=True, check=True)
     assert s.server_lock().absolute() == Path(told.stdout.strip())
+
+
+def test_a_record_that_is_empty_is_not_put_back_as_the_installed_version(st):
+    """A damaged file: written back as it was it would name the installed version, and the next start back up nothing."""
+    (st.path() / "code-version").write_text("")
+    st.busy(1)
+    server.ensure_up(st, deadline_s=30)
+    assert len(_dumps(st)) == 2
+
+
+def test_a_server_started_just_before_the_limit_is_looked_at_once(st):
+    class Up:
+        def poll(self): return None
+    _other(st, lock="-", silent_s=0, then="serves")
+    for _ in range(100):
+        if server.probe(st.port): break
+        time.sleep(0.05)
+    assert server._comes_up(st, Up(), until=0, deadline_s=1) is True
+
+
+def test_a_store_removed_just_before_its_start_lock_is_opened_is_said_to_be_gone(st, monkeypatch):
+    def gone(*a, **k):
+        raise FileNotFoundError(2, "No such file or directory", str(st.lock_file()))
+    monkeypatch.setattr(platform_ops, "locked", gone)
+    with pytest.raises(server.ServerNotUp, match="no longer exists"):
+        server.ensure_up(st, deadline_s=5)
+
+
+# --- stop ---
+
+def _runs(p):
+    return p.poll() is None
+
+
+@pytest.mark.parametrize("older", [False, True])
+def test_stop_ends_a_server_that_is_still_loading(st, older):
+    _other(st, "-", "", 120, "ends", None, server.SERVER_MODULE) if older else _other(st)
+    assert server.stop(st) is True
+    st.others[0].wait(10)
+    assert server.loading(st) == (False, None) and server.stop(st) is False
+
+
+def test_stop_signals_nobody_for_a_pid_an_ended_server_left_in_the_lock(st):
+    stranger = _other(st, lock="-", port=1)
+    st.server_lock().write_text(f"\0{stranger} 9.9.9")
+    assert server.stop(st) is False and _runs(st.others[0])
+
+
+def test_stop_signals_nobody_when_the_holder_of_the_lock_cannot_be_told(st):
+    stranger = _other(st, lock="-", port=1)
+    _other(st, hint=f"{stranger} 9.9.9")
+    t0 = time.monotonic()
+    with pytest.raises(RuntimeError) as e:
+        server.stop(st, wait_s=1)
+    assert time.monotonic() - t0 < 10
+    assert str(st.server_lock()) in str(e.value) and "cannot be told" in str(e.value) and "SETUP.md#servers" in str(e.value)
+    assert _runs(st.others[0]) and _runs(st.others[1])
+
+
+@pytest.mark.linux_only                            # Windows ends a server at once: there is nothing left to finish
+@pytest.mark.parametrize("wait_s, told", [(10, None), (0.6, "still finishing")])
+def test_stop_waits_until_the_server_has_ended_not_only_its_port(st, wait_s, told):
+    st.env_more = {"CLOSED_S": "2"}
+    pid = _other(st, silent_s=0, then="serves")
+    for _ in range(100):
+        if server.probe(st.port): break
+        time.sleep(0.05)
+    t0 = time.monotonic()
+    if told:
+        with pytest.raises(RuntimeError) as e:
+            server.stop(st, wait_s=wait_s)
+        assert f"pid {pid}" in str(e.value) and told in str(e.value) and "listening" not in str(e.value)
+    else:
+        assert server.stop(st, wait_s=wait_s) is True
+        assert time.monotonic() - t0 >= 1.5 and platform_ops.lock_state(st.server_lock())[0] is False
+
+
+def test_stop_does_not_end_the_server_another_session_starts_right_after(st, monkeypatch):
+    first = _other(st)
+    real, second = platform_ops.stop_process, []
+
+    def ended_and_replaced(pid):
+        real(pid); st.others[0].wait(10); second.append(_other(st))
+    monkeypatch.setattr(platform_ops, "stop_process", ended_and_replaced)
+    assert server.stop(st) is True
+    assert first != second[0] and _runs(st.others[1])
+
+
+def test_ending_an_older_server_while_it_loads_has_the_next_start_back_up(st):
+    """It may have changed the data already, and the record names the installed version."""
+    backups.mark(st)
+    _other(st, "-", "", 120, "ends", None, server.SERVER_MODULE)
+    assert server.stop(st) is True and backups.recorded(st) is None
+
+
+def test_a_lock_file_that_cannot_be_read_is_an_error_of_stop(st):
+    if os.name == "nt":
+        st.server_lock().mkdir()
+    else:
+        st.server_lock().touch(); st.server_lock().chmod(0)
+    with pytest.raises(RuntimeError, match="server.lock"):
+        server.stop(st)
+
+
+# --- remove, uninstall ---
+
+class Databases:
+    """In place of Postgres; `dropping` runs while a store's database is being dropped."""
+    dropping = staticmethod(lambda: None)
+    def __init__(self): self.dropped = []
+    def database_exists(self, n): return n not in self.dropped
+    def drop_database(self, n): self.dropping(); self.dropped.append(n)
+
+
+@pytest.fixture
+def pg(monkeypatch):
+    from slopymemory import cli
+    d = Databases()
+    monkeypatch.setattr(cli, "postgres", lambda backend="system": d)
+    return d
+
+
+def _remove(monkeypatch, name="s"):
+    import io
+    from slopymemory import cli
+    monkeypatch.setattr(sys, "stdin", io.StringIO(f"y\n{name}\n"))
+    return cli.main(["remove", name])
+
+
+def test_remove_ends_a_loading_server_first(st, pg, monkeypatch):
+    _other(st)
+    pg.dropping = lambda: (st.others[0].wait(10), None)[1]          # raises when it still runs
+    assert _remove(monkeypatch) == 0
+    assert pg.dropped == ["s_db"] and not st.path().exists()
+
+
+def test_a_start_that_waits_while_the_store_is_removed_starts_nothing_and_says_so(st, pg, monkeypatch):
+    said = []
+
+    def start():
+        try: server.ensure_up(st, deadline_s=30)
+        except Exception as e: said.append(e)
+    waiter = threading.Thread(target=start)
+
+    def dropping():
+        waiter.start(); time.sleep(1)
+        assert waiter.is_alive()                   # on the start lock
+    pg.dropping = dropping
+    assert _remove(monkeypatch) == 0
+    waiter.join(30)
+    assert [type(e) for e in said] == [server.ServerNotUp] and "no longer exists" in str(said[0])
+    assert st.starts == [] and not st.path().exists()
+
+
+def test_remove_waits_for_a_start_in_progress(st, pg, monkeypatch, capsys):
+    with platform_ops.locked(st.lock_file()):
+        t = threading.Thread(target=_remove, args=(monkeypatch,)); t.start()
+        time.sleep(1)
+        assert t.is_alive() and pg.dropped == [] and st.toml_file().exists()
+    t.join(30)
+    assert pg.dropped == ["s_db"] and not st.path().exists()
+    assert "waiting for a start of store s" in capsys.readouterr().out
+
+
+def test_remove_takes_an_adopted_stores_lock_file_and_nothing_else_there(st, pg, monkeypatch, tmp_path):
+    adopted = tmp_path / "adopted"; adopted.mkdir()
+    (adopted / "m3_buffer.jsonl").write_text("theirs"); (adopted / "server.lock").write_text("\0" + "1 0.0.1")
+    st.env = {"AM_M3_BUFFER_PATH": str(adopted / "m3_buffer.jsonl")}; st.save()
+    assert _remove(monkeypatch) == 0
+    assert [f.name for f in adopted.iterdir()] == ["m3_buffer.jsonl"] and not st.path().exists()

@@ -50,7 +50,7 @@ def _silent(store: Store, seconds: float) -> ServerNotUp:
 
 def _still_loading(store: Store, seconds: float, pid: int | None) -> ServerNotUp:
     who = f"its server (pid {pid})" if pid else f"a server that holds {store.server_lock()}"
-    return ServerNotUp(f"store {store.name}: {who} is still starting after {seconds:.0f}s; nothing was started beside it; "
+    return ServerNotUp(f"store {store.name}: {who} is still starting or ending after {seconds:.0f}s; nothing was started beside it; "
                        f"log: {store.log_file()} — see SETUP.md#servers")
 
 
@@ -107,21 +107,22 @@ def spawn_detached(store: Store):
     return p
 
 
-def _check_record(store: Store) -> None:
-    """The record says the installed version may have touched the data last. When the server on the port was started by
-    another version, that one goes on writing: the record is removed, or the next start would make no backup. Never
+def _check_record(store: Store, pid: int | None = None) -> None:
+    """The record says the installed version may have touched the data last. When the server on the port (or `pid`, one
+    of the store's that is not on it) was started by another version, that one goes on writing: the record is removed, or the next start would make no backup. Never
     raises: a stop must go on, and a start's own error must be the one told."""
     try:
         version = updates.installed()
         if backups.recorded(store) != version:      # the next start backs up as it is
             return
-        pid = pid_on_port(store.port)
-        if pid is None or not _owns(pid, store):
-            return
+        if pid is None:
+            pid = pid_on_port(store.port)
+            if pid is None or not _owns(pid, store):
+                return
         env = platform_ops.environ(pid)             # inherited, so also right for a venv's child interpreter on Windows
         if f"{VERSION_ENV}={version} " in env or env.startswith("(unreadable"):
             return
-        said = f"port {store.port} is served by pid {pid}, started by another version, or by 0.7.0's launcher: "
+        said = f"this store's server, pid {pid}, was started by another version, or by 0.7.0's launcher: "
         try:
             backups.forget(store)
             said += "the record of the version is removed, the next start backs the database up first"
@@ -135,7 +136,7 @@ def _check_record(store: Store) -> None:
 def _put_back(store: Store, before: str | None) -> None:
     """The server just started ended without touching the store: the record says again what it said before."""
     try:
-        if before is None:
+        if not before:                               # none, or an empty file: not known
             backups.forget(store)
         elif backups.recorded(store) != before:
             backups.mark(store, before)
@@ -170,15 +171,16 @@ def _start(store: Store):
 
 def _comes_up(store: Store, p, until: float, deadline_s: float) -> bool:
     """Wait for the server just started. False when it ended because another one has the store."""
-    while time.monotonic() < until:
+    while True:                                      # at least one look, however late the start
         if probe(store.port):
             return True
         if p.poll() is not None:
             if p.returncode == EXIT_STORE_BUSY:
                 return False
             raise _died(store, p.returncode)
+        if time.monotonic() >= until:
+            raise _timed_out(store, deadline_s)
         time.sleep(0.25)
-    raise _timed_out(store, deadline_s)
 
 
 def ensure_up(store: Store, deadline_s: float = DEADLINE_S) -> None:
@@ -187,7 +189,11 @@ def ensure_up(store: Store, deadline_s: float = DEADLINE_S) -> None:
         return
     if not Store.exists(store.name):                 # before the lock: its file would make the folder again
         raise _removed(store)
-    with platform_ops.locked(store.lock_file()):     # the second caller waits here while the first starts
+    with contextlib.ExitStack() as held:
+        try:
+            held.enter_context(platform_ops.locked(store.lock_file()))      # the second caller waits here while the first starts
+        except FileNotFoundError:                    # its folder went between the two lines
+            raise _removed(store) from None
         if not Store.exists(store.name):             # removed while we waited
             raise _removed(store)
         t0, started = time.monotonic(), False
@@ -270,29 +276,57 @@ def _foreign(store: Store) -> bool:
     return not _owns(pid, store)
 
 
-def stop(store: Store, wait_s: float = 10.0) -> bool:
-    """Stop the store's server (SIGTERM; Windows: ended at once) and wait for the port to close. False when nothing was running. Raises
-    RuntimeError (with the anchor) when the port is held by something that is not this store's server, or
-    when the server is still listening after `wait_s`."""
-    pid = pid_on_port(store.port)
-    if pid is None:
-        if probe(store.port):
-            raise RuntimeError(f"store {store.name}: port {store.port} answers but no owning process found "
-                               f"(a process of another user?) — see SETUP.md#servers")
+def _has_ended(store: Store, pid: int) -> bool:
+    """Whether the server that was asked to stop is gone, not only its port: until then it may write to the store. One
+    another session has started since is not waited for."""
+    if probe(store.port):
         return False
-    if not _owns(pid, store):
-        if platform_ops.ended(pid) and not probe(store.port):       # it ended between the two looks
-            return False
-        raise RuntimeError(f"store {store.name}: port {store.port} is held by pid {pid}, which is not this store's "
-                           f"server (command: {platform_ops.cmdline(pid).strip()[:120]}); not signalled — see SETUP.md#servers")
-    _check_record(store)            # an older server may have come up after a newer one's start had failed
-    platform_ops.stop_process(pid)
+    if platform_ops._gone(pid):
+        return True
+    busy, now = loading(store)                       # an ended child of ours keeps its pid until it is waited for
+    return not busy or now not in (None, pid)
+
+
+def stop(store: Store, wait_s: float = 10.0) -> bool:
+    """Stop the store's server (SIGTERM; Windows: ended at once), also one that is still loading, and wait for it to
+    end. False when nothing was running. Raises RuntimeError (with the anchor) when the port, or the store's lock, is
+    held by something that is not known to be this store's server, or when the server has not ended after `wait_s`."""
     t0 = time.monotonic()
-    while time.monotonic() - t0 < wait_s:
-        if not probe(store.port):
-            return True
-        time.sleep(0.2)
-    # Not False: False means "nothing was running", and `remove` would go on to drop the database under
-    # a server that is still serving it.
-    raise RuntimeError(f"store {store.name}: server pid {pid} did not exit within {wait_s:g} s of being asked to stop; "
-                       f"still listening on port {store.port} — see SETUP.md#servers")
+    pid = pid_on_port(store.port)
+    try:
+        if pid is None:
+            if probe(store.port):
+                raise RuntimeError(f"store {store.name}: port {store.port} answers but no owning process found "
+                                   f"(a process of another user?) — see SETUP.md#servers")
+            busy, pid = loading(store)
+            while busy and pid is None:              # it may be about to say who it is, or be ending
+                if time.monotonic() - t0 >= wait_s:
+                    raise RuntimeError(f"store {store.name}: a server holds {store.server_lock()}, but which process it is "
+                                       f"cannot be told; nothing was signalled — see SETUP.md#servers")
+                time.sleep(0.2)
+                busy, pid = loading(store)
+            if not busy:
+                return False
+            _check_record(store, pid)
+        elif not _owns(pid, store):
+            if platform_ops.ended(pid) and not probe(store.port):       # it ended between the two looks
+                return False
+            raise RuntimeError(f"store {store.name}: port {store.port} is held by pid {pid}, which is not this store's "
+                               f"server (command: {platform_ops.cmdline(pid).strip()[:120]}); not signalled — see SETUP.md#servers")
+        else:
+            _check_record(store)        # an older server may have come up after a newer one's start had failed
+        t0 = time.monotonic()
+        with contextlib.suppress(ProcessLookupError):                   # it has just ended by itself
+            platform_ops.stop_process(pid)
+        while not _has_ended(store, pid):
+            if time.monotonic() - t0 >= wait_s:
+                # Not False: False means "nothing was running", and `remove` would go on to drop the database under
+                # a server that is still using it.
+                what = f"still listening on port {store.port}" if probe(store.port) else "it is still finishing"
+                raise RuntimeError(f"store {store.name}: server pid {pid} did not exit within {wait_s:g} s of being asked "
+                                   f"to stop; {what} — see SETUP.md#servers")
+            time.sleep(0.2)
+        return True
+    except OSError as e:
+        raise RuntimeError(f"store {store.name}: whether a server is running cannot be told, or it cannot be stopped "
+                           f"(its lock file: {store.server_lock()}): {e} — see SETUP.md#servers") from e

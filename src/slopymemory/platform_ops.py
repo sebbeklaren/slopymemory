@@ -1065,13 +1065,16 @@ def launcher_pids(exclude: set[int]) -> list[int]:
 
 def pids_like(needle: str) -> list[int] | None:
     """Pids of the processes whose command line contains `needle`, ours left out; None when the process list cannot be
-    read. Another user's process may be missing. On Windows a venv's python.exe and the one it starts are two."""
+    read. Another user's process may be missing. On Windows a venv's python.exe starts the interpreter with the same
+    command line: of such a pair the interpreter alone is told."""
     try:
         if IS_WINDOWS:
             import psutil
-            running = [(p.info["pid"], p.info["cmdline"] or []) for p in psutil.process_iter(["pid", "cmdline"])]
-        else:
-            running = list(_proc_argvs())
+            found = [p.info for p in psutil.process_iter(["pid", "ppid", "cmdline"])
+                     if needle in " ".join(p.info["cmdline"] or [])]
+            parents = {i["ppid"] for i in found}
+            return [i["pid"] for i in found if i["pid"] not in parents and i["pid"] != os.getpid()]
+        running = list(_proc_argvs())
     except Exception:                               # OSError, psutil's own errors: a list that is not there
         return None
     return [pid for pid, argv in running if pid != os.getpid() and needle in " ".join(argv)]

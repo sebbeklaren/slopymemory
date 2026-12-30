@@ -452,3 +452,28 @@ def test_update_on_windows_says_it_comes_later_and_runs_no_git(installed, monkey
 def test_notes_never_show_the_unreleased_section_as_the_newest():
     log = "# Changelog\n\n## Unreleased\n\n- not out yet\n\n## 0.7.0\n\n- out\n\n## 0.6.0\n\n- older\n"
     assert cli._newest_section(log) == "## 0.7.0\n\n- out"
+
+
+def test_a_restart_gives_the_old_server_time_to_finish_a_long_call(monkeypatch):
+    """A first fit, or a slow database, can take longer than `stop` waits by itself; a store left stopped is worse."""
+    from slopymemory import server
+    seen = []
+    monkeypatch.setattr(server, "stop", lambda st, wait_s=10.0: seen.append(wait_s))
+    monkeypatch.setattr(server, "ensure_up", lambda st: seen.append("up"))
+    cli._restart(object())
+    assert seen == [server.DEADLINE_S, "up"]
+
+
+def test_update_says_which_store_did_not_restart_and_goes_on_with_the_others(installed, tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace as Named
+    restarted = []
+
+    def restart(s):
+        if s.name == "stuck": raise RuntimeError("store stuck: server pid 7 did not exit")
+        restarted.append(s.name)
+    monkeypatch.setattr(cli, "running_stores", lambda: [Named(name="stuck"), Named(name="fine")])
+    monkeypatch.setattr(cli, "_restart", restart)
+    _publish(tmp_path, installed[0], "0.5.0")
+    rc = cli.main(["update", "--yes"])
+    out = capsys.readouterr()
+    assert rc == 1 and restarted == ["fine"] and "server pid 7 did not exit" in out.out + out.err
