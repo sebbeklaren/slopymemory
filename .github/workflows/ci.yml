@@ -45,7 +45,7 @@ jobs:
       TEST_DATABASE_URL: postgresql://runner:pw@localhost/slopymem_substrate_test
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.2.0         # an exact version: this action publishes no floating major tag
+      - uses: astral-sh/setup-uv@v10.4.2         # an exact version: this action publishes no floating major tag
         with:
           enable-cache: true
       - run: uv python install 3.13
@@ -62,7 +62,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.2.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
       - run: uv python install 3.13
@@ -88,7 +88,7 @@ jobs:
     timeout-minutes: 30                      # a hung install or session must not run for the default six hours
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.2.0             # install.sh uses the uv it finds; its wheel cache carries over
+      - uses: astral-sh/setup-uv@v10.4.2             # install.sh uses the uv it finds; its wheel cache carries over
         with:
           enable-cache: true
       - uses: actions/cache@v6
@@ -117,7 +117,7 @@ jobs:
       VSM: C:\Users\runneradmin\slopy test\Åsa\venv\Scripts\slopymem.exe
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.2.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
       - uses: actions/cache@v6
