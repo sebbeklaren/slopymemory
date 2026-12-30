@@ -2,6 +2,7 @@
 are driven by patching IS_WINDOWS and standing in for the constants and `msvcrt` that exist only there."""
 import ast
 import contextlib
+import errno
 import os
 import re
 import shutil
@@ -191,6 +192,46 @@ def test_a_lock_file_that_cannot_be_opened_is_an_error_not_a_held_lock(tmp_path)
         platform_ops.lock_state(p)
     with pytest.raises(OSError):
         platform_ops.hold_for_life(tmp_path / "no folder" / "server.lock", "x", 0)
+
+
+@linux_only
+@pytest.mark.parametrize("code", [errno.ENOLCK, errno.EOPNOTSUPP, errno.EBADF])
+def test_a_file_system_that_cannot_lock_is_an_error_not_a_held_lock(tmp_path, monkeypatch, code):
+    import fcntl
+    p = tmp_path / "server.lock"; p.touch()
+    monkeypatch.setattr(fcntl, "flock", lambda fd, how: (_ for _ in ()).throw(OSError(code, os.strerror(code))))
+    for look in (lambda: platform_ops.hold_for_life(p, "x", 5), lambda: platform_ops.lock_state(p)):
+        with pytest.raises(OSError) as e:
+            look()
+        assert e.value.errno == code
+
+
+def test_windows_only_a_refused_byte_is_a_held_lock(tmp_path, windows, monkeypatch):
+    code = [errno.EACCES]
+
+    def locking(fd, mode, nbytes):
+        raise OSError(code[0], "refused")
+
+    monkeypatch.setitem(sys.modules, "msvcrt", types.SimpleNamespace(LK_NBLCK="nb", LK_UNLCK="un", locking=locking))
+    p = tmp_path / "server.lock"; p.write_bytes(b"\0" + b"9 0.0.1")
+    for code[0] in (errno.EACCES, errno.EDEADLK):
+        assert platform_ops.hold_for_life(p, "x", 0) is False
+        assert platform_ops.lock_state(p) == (True, "9 0.0.1")
+    code[0] = errno.EINVAL
+    with pytest.raises(OSError):
+        platform_ops.hold_for_life(p, "x", 0)
+    with pytest.raises(OSError):
+        platform_ops.lock_state(p)
+
+
+def test_the_lock_file_is_opened_without_text_translation_where_the_system_has_one(tmp_path, monkeypatch):
+    flags, real, binary = [], os.open, 1 << 30
+    monkeypatch.setattr(platform_ops.os, "O_BINARY", binary, raising=False)
+    monkeypatch.setattr(platform_ops.os, "open", lambda path, how, *a: (flags.append(how), real(path, how & ~binary, *a))[1])
+    p = tmp_path / "server.lock"
+    platform_ops.hold_for_life(p, "x", 0)
+    platform_ops.lock_state(p)
+    assert len(flags) >= 2 and all(how & binary for how in flags)
 
 
 def test_a_holder_whose_text_cannot_be_written_still_holds(tmp_path, monkeypatch):

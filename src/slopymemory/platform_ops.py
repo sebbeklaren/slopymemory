@@ -99,6 +99,24 @@ def _lock(fd: int, shared: bool, blocking: bool) -> bool:
     return True
 
 
+def _take(fd: int, *, shared: bool) -> bool:
+    """One try at the lock: False only when another holds it. OSError for anything else, such as a file system without
+    locks, which `_lock` reads as held."""
+    try:
+        if IS_WINDOWS:
+            import msvcrt
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+    except OSError as e:
+        if e.errno in ((errno.EACCES, errno.EDEADLK) if IS_WINDOWS else (errno.EWOULDBLOCK, errno.EAGAIN)):
+            return False
+        raise
+    return True
+
+
 def _unlock(fd: int) -> None:
     if IS_WINDOWS:
         import msvcrt
@@ -117,11 +135,11 @@ def hold_for_life(path: Path, text: str, wait_s: float) -> bool:
     False when another process still holds it after `wait_s`. `text`, for whoever looks (`lock_state`), is written after
     byte 0, the one byte Windows locks and lets nobody else read; a text that cannot be written costs no lock. Programs
     started from here do not keep the lock; a fork that never runs another program would. OSError when the file cannot
-    be opened: that is not "held"."""
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o666)
+    be opened or locked at all: that is not "held"."""
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o666)
     try:
         deadline = time.monotonic() + wait_s
-        while not _lock(fd, shared=False, blocking=False):
+        while not _take(fd, shared=False):
             if time.monotonic() >= deadline:
                 os.close(fd)
                 return False
@@ -141,15 +159,16 @@ def lock_state(path: Path) -> tuple[bool, str]:
     """Whether a process holds the lock, and the text it wrote ("" when free: what an ended holder left is not told).
     The text is a hint: a holder writes it a moment after it has the lock. A missing file is a free lock and is not
     created. The look takes the lock for an instant, on Linux shared, so that two who look do not see each other as
-    holders; on Windows they can. OSError when the file cannot be opened."""
+    holders; on Windows they can. OSError when the file cannot be opened or locked at all."""
     try:
-        with locked(path, shared=True, blocking=False) as free:
-            if free:
-                return False, ""
-        fd = os.open(path, os.O_RDONLY)
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
     except FileNotFoundError:
         return False, ""
     try:
+        if _take(fd, shared=True):
+            with contextlib.suppress(OSError):          # closing releases it
+                _unlock(fd)
+            return False, ""
         os.lseek(fd, 1, os.SEEK_SET)
         return True, os.read(fd, 4096).decode(errors="replace")
     finally:
