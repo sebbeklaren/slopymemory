@@ -254,6 +254,9 @@ know a release is out.
   `slopymem remove` and `slopymem uninstall --data` leave the backups in place, and they hold the memories.
 - **Going back to 0.7.0 or older after a failed update:** if `slopymem start <name>` does not report the store up, stop
   and start it again until it does. Otherwise the next update may make no backup.
+- **Going back to 0.7.1 or older from a newer version:** first start each store once on the newer version, then stop it with
+  `slopymem stop <name>` (Windows: when no session is open). If a server was ended in the middle of its first fit, that start
+  finishes the work; the older version would place those memories twice, or refuse to start.
 - **Told once:** the result is shown to you at the next session start and to the agent in its first tool reply. The
   log is `~/.slopymemory/logs/update.log`; `slopymem update --notes` shows what the last update changed.
 - **Restore a backup:** `slopymem stop <name>`, then

@@ -13,7 +13,7 @@ import psycopg
 
 from agent_memory.config import settings
 from agent_memory.spaces import coordinate_sources as cs
-from agent_memory.spaces.live_store import (save_memory, retrieve_memories, _memory_texts,
+from agent_memory.spaces.live_store import (AlreadyPlaced, save_memory, retrieve_memories, _memory_texts,
                                             thread_semantic_nodes, place_facets)
 from agent_memory.spaces.concepts import place_text_concepts
 from agent_memory.spaces.memory_supersession import note_memory_supersession, attach_supersessions
@@ -38,7 +38,11 @@ def load_facet_projectors(projector_dir: str) -> dict:
     if not projector_dir:
         return out
     for space in _FACET_SPACES:
-        proj = cs.load_projector(os.path.join(projector_dir, f"projector_{space}.pkl"))
+        try:
+            proj = cs.load_projector(os.path.join(projector_dir, f"projector_{space}.pkl"))
+        except OSError as e:                        # one space less in a search; nothing is fitted in its place
+            log.warning("facet projector for space=%s cannot be read: %s", space, e)
+            proj = None
         if proj is None:
             log.info("facet projector absent for space=%s in %s — space skipped", space, projector_dir)
         else:
@@ -121,16 +125,23 @@ class LiveStore:
             return
         if wal.exists():                                        # recover
             self._unsettled = True
+            seen, repeated = set(), 0
             for ln in wal.read_text(encoding="utf-8").split("\n"):     # not splitlines: a text may hold U+2028 or U+0085
                 if not ln.strip():
                     continue
                 r = json.loads(ln)
+                if r["memory_id"] in seen:                 # two servers at once (0.7.1 and older) drained one held save twice
+                    repeated += 1
+                    continue
+                seen.add(r["memory_id"])
                 self._buffer.append((r["memory_id"], r["text"], r["session_key"],
                                      r["scope"], datetime.fromisoformat(r["now"]), r.get("thread"),
                                      r.get("facets"),           # absent in WALs from before facets existed -> None
                                      r.get("save_concepts"),    # absent in pre-concept WALs -> None
                                      r.get("supersedes"),       # absent in pre-supersession WALs -> None
                                      r.get("files")))           # absent in pre-anchor WALs -> None
+            if repeated:
+                self.say(f"{wal}: {repeated} repeated line(s) of memories already in it are left out")
 
     def _next_id(self) -> str:
         return uuid.uuid4().hex          # process-restart-safe (a per-process counter collides on source_ref)
@@ -242,7 +253,8 @@ class LiveStore:
             if not there:
                 self._new_projector().unlink(missing_ok=True)   # of a fit that was never committed
             self._unsettled = False
-            self.say(f"{found}; they wait for the first fit, at {self.bootstrap_n}")
+            self.say(f"{found}; " + ("the first fit is due and is tried again now" if n >= self.bootstrap_n else
+                                     f"they wait for the first fit, at {self.bootstrap_n}"))
 
     def _fit_and_place(self, conn) -> dict:
         """Fit the semantic projector on the buffered texts and place the buffer with it. The projector is on disk before
@@ -268,8 +280,12 @@ class LiveStore:
                 for mid, text, session_key, scope, ts, thread, facets, save_concepts, supersedes, files in self._buffer:
                     if mid in there:
                         continue
-                    ids, placed, deferred, concepts_placed, files_anchored = self._place(
-                        conn, mid, text, session_key, scope, ts, thread, facets, save_concepts, files)
+                    try:
+                        ids, placed, deferred, concepts_placed, files_anchored = self._place(
+                            conn, mid, text, session_key, scope, ts, thread, facets, save_concepts, files)
+                    except AlreadyPlaced:            # committed since the look above
+                        continue
+                    there.add(mid)
                     results[mid] = (placed, deferred, concepts_placed, files_anchored)
                     sessions.append((session_key, thread, ids["semantic"]))
                     if supersedes:
@@ -382,11 +398,14 @@ class LiveStore:
         # order, so before this one), never here where its foreign key would fail.
         pending = (supersedes if supersedes and supersedes in set(known_ids or ())
                    and not self._has_row(conn, supersedes) else None)
-        with conn.transaction():                               # one save, one transaction
-            ids, placed, deferred, concepts_placed, files_anchored = self._place(
-                conn, mid, text, session_key, scope, now, thread, facets, save_concepts, files)
-            if supersedes and not pending:
-                note_memory_supersession(conn, mid, supersedes)
+        try:
+            with conn.transaction():                           # one save, one transaction
+                ids, placed, deferred, concepts_placed, files_anchored = self._place(
+                    conn, mid, text, session_key, scope, now, thread, facets, save_concepts, files)
+                if supersedes and not pending:
+                    note_memory_supersession(conn, mid, supersedes)
+        except AlreadyPlaced:                                  # the same record again: its first save is the one kept
+            return {"status": "saved", "memory_id": mid}
         self._note_session(session_key, thread, ids["semantic"])
         out = {"status": "saved", "memory_id": mid}
         if pending:

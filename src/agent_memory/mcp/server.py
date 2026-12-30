@@ -106,12 +106,14 @@ _recovered: dict | None = None              # the last drain's outcome, attached
 
 UNAVAILABLE_MESSAGE = ("The memory database is not reachable; nothing can be retrieved. Tell the user. "
                        "Fix: SETUP.md#postgres. To report it: slopymem doctor --report")
+FILES_MESSAGE = ("A file of the store cannot be read or written now, so nothing can be retrieved; it is tried again at the next "
+                 "call. Tell the user, with the error. See SETUP.md#held")
 
 
 def _drain(conn, skip: Path | None = None) -> None:
     """Held records in order, each through the same save path with its original id, time, session and fields. An
-    already-committed id is released without being placed again; a connection error stops the drain (the rest stay,
-    in order); any other failure moves that record to held-failed/ with its error and the drain goes on."""
+    already-committed id is released without being placed again; a connection error, or a store whose own files cannot be
+    read or written, stops the drain (the rest stay, in order: it is not the record's fault); any other failure moves that record to held-failed/ with its error and the drain goes on."""
     global _recovered
     written, failed, errors = 0, 0, []
 
@@ -137,12 +139,13 @@ def _drain(conn, skip: Path | None = None) -> None:
                 continue
             if mid in {b[0] for b in getattr(_store, "_buffer", ())} or LiveStore._has_row(conn, mid):
                 du.release(path); ids.discard(mid); continue   # already buffered or committed: never placed twice
+            _store.settle(conn)                        # after a fit that failed in this drain; its failure is not the record's
             try:
                 out = handlers.memory_save(conn, _store, rec.get("session_key") or "default", text,
                                            rec.get("scope"), rec.get("thread"), rec.get("facets"),
                                            rec.get("save_concepts"), rec.get("supersedes"), rec.get("files"),
                                            memory_id=mid, now=now, known_ids=ids - {mid})
-            except psycopg.OperationalError:
+            except (psycopg.OperationalError, OSError, StoreMismatch):
                 raise
             except Exception as e:                      # noqa: BLE001 — every other failure is kept, never lost
                 keep(path, du.clean_error(e)); ids.discard(mid); continue
@@ -376,11 +379,11 @@ def memory_retrieve(query: str, k: int = 5,
             finally:
                 conn.close()
             _mark_safely(True)
-        except (psycopg.Error, StoreMismatch) as e:
+        except (psycopg.Error, OSError, StoreMismatch) as e:
             err, refused = du.clean_error(e), isinstance(e, StoreMismatch)
             _mark_safely(False, err, refused)
             out = {"status": "unavailable", "results": [], "error": err, "held_count": du.counts()[0],
-                   "message": REFUSED_MESSAGE if refused else UNAVAILABLE_MESSAGE}
+                   "message": REFUSED_MESSAGE if refused else FILES_MESSAGE if isinstance(e, OSError) else UNAVAILABLE_MESSAGE}
         held, failed = du.counts()
         if out["status"] != "unavailable" and (held or failed):
             out["incomplete"] = {"held": held, "failed": failed}

@@ -943,20 +943,31 @@ def set_owner_only(fd: int, mode: int) -> None:
         os.fchmod(fd, mode)
 
 
+def _move_through(tmp: Path, path: Path) -> None:
+    """Windows: rename, replacing, and return once it is on disk."""
+    import ctypes
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    move = kernel32.MoveFileExW
+    move.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD)
+    move.restype = wintypes.BOOL
+    if not move(str(tmp), str(path), 0x1 | 0x8):         # MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
 def replace_durably(tmp: Path, path: Path) -> None:
     """`os.replace` that has reached the disk when it returns, so the new name survives a power loss. Linux: the
-    rename, then an fsync of the directory (skipped where the file system has none for a directory). Windows cannot open a directory to fsync it: the rename itself is asked
-    to write through."""
+    rename, then an fsync of the directory (skipped where the file system has none for a directory). Windows cannot open a
+    directory to fsync it: the rename itself is asked to write through. There a virus scanner or a backup can have either file
+    open for a moment (access denied 5, sharing violation 32): tried again for up to 1.6 s."""
     if IS_WINDOWS:
-        import ctypes
-        from ctypes import wintypes
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        move = kernel32.MoveFileExW
-        move.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD)
-        move.restype = wintypes.BOOL
-        if not move(str(tmp), str(path), 0x1 | 0x8):     # MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH
-            raise ctypes.WinError(ctypes.get_last_error())
-        return
+        for wait in (0.05, 0.1, 0.2, 0.4, 0.4, 0.4, None):
+            try:
+                return _move_through(tmp, path)
+            except OSError as e:
+                if wait is None or getattr(e, "winerror", None) not in (5, 32):
+                    raise
+            time.sleep(wait)
     os.replace(tmp, path)
     fd = os.open(path.parent, os.O_RDONLY)
     try:

@@ -187,6 +187,52 @@ def test_a_commit_whose_answer_was_lost_is_not_placed_again(world):
     assert not world.buffer.exists() and not world.new.exists()
 
 
+@pytest.mark.parametrize("files", [{}, {"projector": KEPT}])
+def test_a_memory_that_is_twice_in_the_buffer_file_is_placed_once(world, files):
+    """Two servers that drained the same held save (0.7.1 and older) wrote it twice."""
+    if files:
+        world.placed("x", at=KEPT)
+    s = world.left("a", "a", "b", "c").files(**files).start()
+    s.retry_fit(world.conn)
+    used = KEPT if files else REFIT
+    assert {i: v for i, v in world.at().items() if i != "x"} == {"a": [used], "b": [used], "c": [used]}
+    assert world.fits == ([] if files else [["text a", "text b", "text c"]])
+    assert [l for l in world.said if "1 repeated" in l] and "3 in " in world.said[-1]
+
+
+def test_an_id_that_came_in_after_the_look_is_not_placed_again(world, monkeypatch):
+    world.left("a", "b", "c").placed("a", at=KEPT).files(projector=KEPT)
+    monkeypatch.setattr(LiveStore, "_in_database", lambda self, conn: set())
+    world.placed("b", at=KEPT)
+    s = world.start()
+    assert s.warm and world.at() == {"a": [KEPT], "b": [KEPT], "c": [KEPT]}
+    assert s.save(world.conn, "text a", session_key="s", memory_id="a", now=NOW)["status"] == "saved"      # nor by a save
+    assert world.at()["a"] == [KEPT]
+
+
+def test_a_rename_that_fails_during_the_drain_leaves_every_held_save_where_it_is(srv, conn, monkeypatch):  # noqa: F811
+    s = LiveStore(Emb(), mode="bootstrap", bootstrap_n=3, fit_fn=lambda e, t: At(REFIT))
+    monkeypatch.setattr(server, "_store", s)
+    ids = [f"m{i}" for i in range(6)]
+    for i in ids:
+        du.hold(du.record(i, f"text {i}", "s", None, NOW, None, None, None, None))
+    real = ls.platform_ops.replace_durably
+
+    def failing(tmp, path):
+        if path.name == "p.pkl": raise PermissionError(13, "in use", str(path))
+        real(tmp, path)
+    monkeypatch.setattr(ls.platform_ops, "replace_durably", failing)
+    for _ in range(2):
+        got = server.memory_retrieve("anything?")
+        assert got["status"] == "unavailable" and "PermissionError" in got["error"] and "not reachable" not in got["message"]
+        assert du.counts() == (4, 0)                         # the two buffered first are done; none was given up
+    monkeypatch.setattr(ls.platform_ops, "replace_durably", real)
+    assert server.memory_retrieve("anything?")["status"] == "ok" and du.counts() == (0, 0)
+    nodes = dict(conn.execute("SELECT n.source_ref, count(*) FROM m3_node n JOIN m3_space s ON s.id = n.space_id WHERE s.name = "
+                              "'semantic' AND n.source_ref IS NOT NULL GROUP BY 1").fetchall())
+    assert nodes == dict.fromkeys(ids, 1)
+
+
 # --- the server: a refusal is seen ---
 
 @pytest.fixture
@@ -243,6 +289,16 @@ def test_a_refused_store_is_not_healthy_in_the_doctor_or_the_list(refused, tmp_h
         assert "refused its database" in capsys.readouterr().out
     server._mark(True)
     assert "refused" not in checks.by_id("servers").run().detail
+
+
+def test_a_refusal_is_found_when_the_buffer_path_is_relative(tmp_home, tmp_path, monkeypatch):
+    from slopymemory import checks
+    from slopymemory.store import Store
+    st = Store(name="a", dialect="coding", port=8780, database="a_db", postgres="system", env={"AM_M3_BUFFER_PATH": "buf.jsonl"})
+    st.save()
+    (st.path() / "db-status.json").write_text(json.dumps({"state": "refused", "error": "another database"}))
+    monkeypatch.chdir(tmp_path)
+    assert checks.refused(st) == "another database"
 
 
 def test_the_doctor_warns_of_memories_placed_twice_and_changes_nothing(world, tmp_home, tmp_path):

@@ -25,6 +25,9 @@ Restart your stores: `slopymem stop <name>` then `slopymem start <name>` (an aut
 - Fixed: a server that is ended while it places a new store's first memories (on Windows `slopymem stop` does that) no longer
   leaves a store that refuses to start, or that has these memories placed twice. The next start finishes the work. A store
   that 0.7.1 or older left refusing to start this way starts again.
+- Fixed: when a file of the store cannot be written for a moment (Windows: a virus scanner or a backup has it open), waiting
+  saves stay waiting; none is moved to `held-failed/`. A search then answers `unavailable` with the reason.
+- Going back to 0.7.1 or older: first start each store once on this version and stop it with `slopymem stop`, see SETUP.md.
 - Changed: a store whose files belong to another database than the one it is given is shown as such by `slopymem list` and
   the doctor. When that only shows after the start, saves are kept on disk and searches answer with the reason.
 - New: `slopymem doctor` warns of memories that were placed twice.

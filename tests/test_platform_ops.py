@@ -920,3 +920,24 @@ def test_windows_a_venv_s_two_processes_count_as_one(windows, monkeypatch):
               process(20, 1, "py", "-m", "the.server"), process(30, 20, "other"), process(4, 0)]
     monkeypatch.setitem(sys.modules, "psutil", types.SimpleNamespace(process_iter=lambda attrs: listed))
     assert platform_ops.pids_like("the.server") == [11, 20]
+
+
+@pytest.mark.parametrize("code, busy, ok", [(32, 3, True), (5, 3, True), (32, 99, False), (17, 1, False)])
+def test_a_rename_on_windows_is_tried_again_while_another_program_has_the_file(monkeypatch, code, busy, ok):
+    calls, slept = [], []
+
+    def move(tmp, path):
+        calls.append(1)
+        if len(calls) <= busy:
+            e = PermissionError(13, "in use"); e.winerror = code
+            raise e
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", True)
+    monkeypatch.setattr(platform_ops, "_move_through", move, raising=False)
+    monkeypatch.setattr(platform_ops.time, "sleep", slept.append)
+    if ok:
+        platform_ops.replace_durably("a", "b")
+        assert len(calls) == busy + 1
+    else:
+        with pytest.raises(PermissionError):
+            platform_ops.replace_durably("a", "b")
+        assert len(calls) == (1 if code == 17 else 7) and sum(slept) < 2

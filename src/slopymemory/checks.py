@@ -353,7 +353,7 @@ def _held_state(d: Path) -> tuple[list[Path], list[Path], dict]:
 def refused(st: Store) -> str | None:
     """Why the store's server refused the database it was given (its files belong to another one), from its last recorded
     state; None when it did not. Such a server may still run and answer."""
-    status = _held_state(Path(st.server_env()["AM_M3_BUFFER_PATH"]).parent)[2]
+    status = _held_state(st.server_lock().parent)[2]
     return str(status.get("error", "?")) if status.get("state") == "refused" else None
 
 
@@ -390,7 +390,7 @@ def _held() -> Finding:
     only, so it answers with the server down."""
     rows = []
     for st in all_stores():
-        d = Path(st.server_env()["AM_M3_BUFFER_PATH"]).parent
+        d = st.server_lock().parent
         held, failed, status = _held_state(d)
         torn = len(list((d / "held").glob("*.tmp"))) if (d / "held").exists() else 0
         if torn:
@@ -463,7 +463,7 @@ def _report_lines() -> list[str]:
     lines = [f"slopymemory {md.version('slopymemory')} (substrate agent_memory, same package) · "
              f"Python {platform.python_version()} · {platform.platform()}"]
     for st in all_stores():
-        held, failed, status = _held_state(Path(st.server_env()["AM_M3_BUFFER_PATH"]).parent)
+        held, failed, status = _held_state(st.server_lock().parent)
         pg = _postgres_version(st)
         row = (f"store {st.name} ({st.dialect}, {st.postgres} Postgres {pg or 'not running or unreachable'}): "
                f"state {status.get('state', 'unknown')}, "

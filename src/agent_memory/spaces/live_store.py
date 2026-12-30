@@ -12,6 +12,10 @@ from agent_memory.spaces.ingest import place_memory
 from agent_memory.spaces.retrieve import retrieve_seeded, seed_query_coords
 
 
+class AlreadyPlaced(Exception):
+    """The database has a memory of this id; nothing was written for it."""
+
+
 def save_memory(conn, sem_proj, embedder, episodic_coord_fn, *, ref, text, timestamp,
                 scope=None, thread=None, prior_session_nodes=()) -> dict[str, str]:
     """Place one memory (semantic + episodic + project-iff-scope), bind its constellation, then
@@ -28,6 +32,8 @@ def save_memory(conn, sem_proj, embedder, episodic_coord_fn, *, ref, text, times
             "ON CONFLICT (memory_id) DO NOTHING",
             (ref, text, thread, scope, timestamp),
         )
+        if cur.rowcount == 0:                       # also one that another connection committed a moment ago
+            raise AlreadyPlaced(ref)
     memory = {"ref": ref, "content": text, "timestamp": timestamp}
     if scope:
         memory["code_path"] = scope
