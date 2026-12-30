@@ -425,3 +425,38 @@ def test_a_task_started_server_can_be_killed_and_waited_for_as_a_popen_can(tmp_p
     alive.append(True)
     with pytest.raises(subprocess.TimeoutExpired):
         p.wait(0.3)
+
+
+def test_a_start_line_that_cannot_be_written_append_only_is_written_plainly_and_never_stops_the_start(
+        tmp_path, windows, monkeypatch):
+    """CI: right after `pg_ctl start` through the task, opening Postgres's own log append-only (FILE_APPEND_DATA)
+    was refused with WinError 32 while postgres held it, and that error ended `install-postgres`. The line is then
+    written as Python's "ab" writes it (which postgres's handle allows), naming the refusal; a line that cannot be
+    written at all is skipped: the start itself succeeded."""
+    fake = FakeSchtasks(returncode=0)
+    real = fake.__call__
+
+    def run(args, **kw):
+        if args[1] == "/Run":
+            req = json.loads(Path(_arguments(fake.tasks[args[3]])[-1]).read_text(encoding="utf-8"))
+            Path(req["stdout"]).write_bytes(b""); Path(req["stderr"]).write_bytes(b"")
+        return real(args, **kw)
+
+    monkeypatch.setattr(platform_ops.subprocess, "run", run)
+    note = tmp_path / "pg.log"
+
+    def refused(path):
+        if Path(path) == note:
+            raise PermissionError(13, "The process cannot access the file because it is being used by another process")
+        return open(path, "ab")
+
+    monkeypatch.setattr(platform_ops, "open_append", refused)
+    rc, _, _ = platform_ops.run_outside_session(tmp_path / "home", "postgres", ["pg_ctl", "start"], timeout=5,
+                                                note_log=note)
+    text = note.read_text(encoding="utf-8")
+    assert rc == 0 and "through the Scheduled Task" in text and "append-only open refused" in text
+    monkeypatch.setattr(platform_ops, "_open_plain", lambda path: (_ for _ in ()).throw(PermissionError(13, "no")))
+    note.unlink()
+    rc, _, _ = platform_ops.run_outside_session(tmp_path / "home", "postgres", ["pg_ctl", "start"], timeout=5,
+                                                note_log=note)
+    assert rc == 0 and not note.exists()

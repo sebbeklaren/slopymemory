@@ -235,11 +235,27 @@ def _said(done: subprocess.CompletedProcess) -> str:
     return f"{console_text(done.stderr)} {console_text(done.stdout)}".strip() or f"exit {done.returncode}"
 
 
+def _open_plain(path: Path):
+    return open(path, "ab")
+
+
 def _note(log: Path, line: str) -> None:
+    """Add a line to a program's log saying how it was started. Append-only first (`open_append`); when that is
+    refused (CI: WinError 32 on Postgres's own log while postgres held it), as Python's "ab" writes, naming the
+    refusal. Never raises: the start it describes has already happened."""
     log = Path(log)
-    log.parent.mkdir(parents=True, exist_ok=True)
-    with open_append(log) as f:
-        f.write(f"slopymemory: detached start: {line}\n".encode())
+    text = f"slopymemory: detached start: {line}"
+    try:
+        log.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            f = open_append(log)
+        except OSError as e:
+            f = _open_plain(log)
+            text += f" (append-only open refused: {e})"
+        with f:
+            f.write(f"{text}\n".encode())
+    except OSError:
+        pass
 
 
 class TaskStarted:

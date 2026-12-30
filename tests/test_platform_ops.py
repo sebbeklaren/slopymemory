@@ -659,3 +659,26 @@ def test_short_path_names_the_same_folder_on_windows(tmp_path):
     s = platform_ops.short_path(d)
     assert s.exists() and os.path.samefile(s, d)
     assert platform_ops.short_path(tmp_path / "missing") == tmp_path / "missing"      # no 8.3 name to give: itself
+
+
+@pytest.mark.skipif(not platform_ops.IS_WINDOWS, reason="Windows' sharing rules")
+@pytest.mark.parametrize("holder", ["python ab", "GENERIC_WRITE share read+write", "FILE_APPEND_DATA share read+write"])
+def test_an_append_only_open_beside_another_writer_s_handle(tmp_path, holder):
+    """Measures which handle a running program may hold on its log while `open_append` opens it (CI: WinError 32
+    on Postgres's log). Not a gate on its own: `_note` falls back to "ab" when this is refused."""
+    import _winapi
+    log = tmp_path / "log"
+    log.write_bytes(b"x\n")
+    if holder == "python ab":
+        held = open(log, "ab")
+        close = held.close
+    else:
+        access = 0x40000000 if holder.startswith("GENERIC_WRITE") else 0x0004
+        h = _winapi.CreateFile(str(log), access, 0x1 | 0x2, 0, 3, 0x80, 0)
+        close = lambda: _winapi.CloseHandle(h)
+    try:
+        with platform_ops.open_append(log) as f:
+            f.write(b"y\n")
+    finally:
+        close()
+    assert log.read_bytes() == b"x\ny\n"

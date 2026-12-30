@@ -156,13 +156,18 @@ def test_install_model_fails_loud_through_the_real_download_when_the_loader_stil
 
 # --- register --detected -------------------------------------------------------------------------------------------
 
+@pytest.fixture(autouse=True)
+def _no_scheduled_tasks(monkeypatch):
+    """No test here asks the real Task Scheduler: on Windows `uninstall` lists and removes this home's tasks, and these
+    tests fake `subprocess.run` (THE module's, through harnesses.subprocess) with fakes that answer None. The tests of
+    the tasks put their own fakes in."""
+    monkeypatch.setattr(platform_ops, "list_tasks", lambda home: [])
+    monkeypatch.setattr(platform_ops, "remove_tasks", lambda home: [])
+
+
 def _fake_harnesses(tmp_path, monkeypatch, ran):
     def runner(cmd, **kw): ran.append(list(cmd))
     monkeypatch.setattr(harnesses.subprocess, "run", runner)
-    # `harnesses.subprocess` is THE subprocess module: on Windows uninstall would ask schtasks through `runner` (and
-    # the real Task Scheduler otherwise). No Scheduled Tasks here; the tests of them put their own in.
-    monkeypatch.setattr(platform_ops, "list_tasks", lambda home: [])
-    monkeypatch.setattr(platform_ops, "remove_tasks", lambda home: [])
     instr = tmp_path / "instructions.md"
     hs = [Harness(id="a", name="A", detect=lambda: True, registered=lambda lp: False, registered_as=lambda lp: None,
                   register_cmd=lambda lp: ["a-add", lp], unregister_cmd=lambda name: ["a-remove", name],
