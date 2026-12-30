@@ -100,12 +100,13 @@ def ensure_up(store: Store, deadline_s: float = DEADLINE_S) -> None:
             except backups.BackupFailed as e:
                 raise ServerNotUp(f"store {store.name}: not started on the new code — the backup failed: {e} "
                                   f"— see SETUP.md#update") from e
+            # Recorded before the server runs, not once it answers: from its start on it may change the data, and a start
+            # cut short there (this process killed, the server dead) must not have the next one back up over the old data.
+            backups.mark(store)
             p = spawn_detached(store)
         t0 = time.monotonic()
         while time.monotonic() - t0 < deadline_s:
             if probe(store.port):
-                if p is not None:
-                    backups.mark(store)
                 return
             if p is not None and p.poll() is not None:
                 raise _died(store, p.returncode)

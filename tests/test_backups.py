@@ -1,8 +1,10 @@
-import subprocess, sys, os, time
+import shlex, subprocess, sys, os, time
 from pathlib import Path
 import pytest
 from slopymemory import backups, platform_ops, server, updates
+from slopymemory.registry import Registry
 from slopymemory.store import Store
+from portable import fake_program
 
 
 def _store(tmp_home, free_port, name="s"):
@@ -197,3 +199,64 @@ def test_an_adopted_dsn_with_its_own_passfile_reaches_pg_dump_as_it_is(tmp_home,
     backups.dump(st, run=run)
     cmd, kw = run.calls[0]
     assert cmd[-2:] == ["-d", dsn] and "cwd" not in kw
+
+
+@pytest.fixture
+def migrating(tmp_home, free_port, tmp_path, monkeypatch):
+    """A store last started on 0.0.1 whose database is one file: pg_dump copies it, and the new version's server changes
+    it before it answers, as a schema change does. While `crash` exists the server exits there; else it answers."""
+    data, crash, bin_dir = tmp_path / "database", tmp_path / "crash", tmp_path / "copying_pg_bin"
+    data.write_text("pre-update")
+    bin_dir.mkdir()
+    fake_program(bin_dir, "pg_dump",
+                 f'while [ $# -gt 0 ]; do [ "$1" = "-f" ] && out="$2"; shift; done\ncp "{data}" "$out"',
+                 f':next\nif "%~1"=="" goto done\nif "%~1"=="-f" set "out=%~2"\nshift\ngoto next\n:done\ncopy /y "{data}" "%out%" >nul')
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("SLOPYMEM_PG_ROOT", str(tmp_path / "no_pg_root"))
+    st = _store(tmp_home, free_port)
+    st.path().mkdir(parents=True, exist_ok=True)
+    (st.path() / "code-version").write_text("0.0.1\n")
+    up = _up_script(tmp_home)
+    up.write_text(f"import os, sys, time\nopen({str(data)!r}, 'w').write('changed by the new version')\n"
+                  f"if os.path.exists({str(crash)!r}): sys.exit(3)\ntime.sleep(2)\n" + up.read_text())
+    cmd = [sys.executable, str(up)]
+    monkeypatch.setattr(server, "server_command", lambda s: cmd)
+    st.cmd, st.data, st.crash, st.backup = cmd, data, crash, tmp_home / "backups" / "s" / "0.0.1.dump"
+    yield st
+    server.stop(st)
+
+
+def _until(what, seconds=40):
+    t0 = time.monotonic()
+    while not what():
+        assert time.monotonic() - t0 < seconds
+        time.sleep(0.02)
+
+
+def test_a_launcher_killed_before_the_new_server_answers_does_not_cost_the_pre_update_backup(migrating, tmp_path):
+    repo = tmp_path / "repo"; repo.mkdir()
+    r = Registry.load(); r.link(repo, "s"); r.save()
+    env = {**os.environ, "SLOPYMEM_CWD": str(repo), "SLOPYMEM_SERVER_CMD": shlex.join(migrating.cmd)}
+    launcher = subprocess.Popen([sys.executable, "-m", "slopymemory.launcher"], stdin=subprocess.PIPE,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+    try:
+        _until(lambda: migrating.data.read_text() == "changed by the new version")
+    finally:
+        launcher.kill()                                  # SIGKILL; on Windows TerminateProcess
+        launcher.wait(); launcher.stdin.close()
+    assert migrating.backup.read_text() == "pre-update"
+    _until(lambda: server.probe(migrating.port))         # the server outlives the launcher and comes up
+    server.ensure_up(migrating)                          # the next session finds it up
+    server.stop(migrating)
+    server.ensure_up(migrating, deadline_s=30)           # the next real start
+    assert migrating.backup.read_text() == "pre-update"
+
+
+def test_starting_again_after_the_new_server_died_does_not_cost_the_pre_update_backup(migrating):
+    migrating.crash.touch()
+    with pytest.raises(server.ServerNotUp, match="exited with code 3"):
+        server.ensure_up(migrating, deadline_s=30)
+    assert migrating.backup.read_text() == "pre-update"
+    migrating.crash.unlink()
+    server.ensure_up(migrating, deadline_s=30)
+    assert migrating.backup.read_text() == "pre-update"

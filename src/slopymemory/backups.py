@@ -1,6 +1,7 @@
 """A backup of a store's database before its server first runs newer code: a schema change in an update must
-never be the only copy of the data. `<state>/code-version` records the version that last started the store; when
-it is absent or older than the installed one, `pg_dump` writes `<home>/backups/<store>/<old-version>.dump` first."""
+never be the only copy of the data. `<state>/code-version` records the version that last started the store
+(written before its server runs, whether or not it then comes up); when it is absent or older than the installed one,
+`pg_dump` writes `<home>/backups/<store>/<old-version>.dump` first."""
 from __future__ import annotations
 
 import os

@@ -3,6 +3,11 @@
 What a user of slopymemory notices, newest first. A release that changes the code the store servers run says so:
 restart each running store with `slopymem stop <name>` and `slopymem start <name>`.
 
+## Unreleased
+
+- Linux too: the backup made before an update's first start is no longer overwritten with newer data when that start is
+  cut short (the session killed, or the server stopping before it answers) and the store is started again.
+
 ## 0.7.0
 
 Restart your stores: `slopymem stop <name>` then `slopymem start <name>` (an automatic update does this for you).
