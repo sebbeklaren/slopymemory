@@ -1,0 +1,260 @@
+"""One server per store: the server takes the store's lock before it touches anything, and a second one ends.
+
+Real server processes and a real, throwaway database. The first server is held at one point of its start (or of a
+save); the second must end without having changed a file or a table. A stub model and a stub fit, or the real ones."""
+import asyncio
+import hashlib
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import psycopg
+import pytest
+
+from agent_memory.mcp import server as store_server
+from slopymemory import platform_ops, provision
+from slopymemory.server import VERSION_ENV, probe
+
+FAKES = str(Path(__file__).parent / "substrate")
+SERVER = r'''
+import os, time
+from pathlib import Path
+from agent_memory.mcp import handlers, server
+from agent_memory.spaces import live_store_state as ls
+
+here, point = Path(os.environ["HERE"]), os.environ.get("HOLD_AT")
+
+def held_at(name, obj, attr, when=lambda *a: True):
+    """Stop once before obj.attr runs, until the test lets go."""
+    real = getattr(obj, attr)
+    def f(*a, **k):
+        if name == point and when(*a) and not (here / "reached").exists():
+            (here / "reached").write_text("x")
+            while not (here / "go").exists(): time.sleep(0.02)
+        return real(*a, **k)
+    setattr(obj, attr, f)
+
+if os.environ.get("REAL_MODEL"):
+    from agent_memory.spaces import coordinate_sources as fits
+    fit = fits.fit_semantic
+else:
+    import tests_support_fakes as fits
+    fit = fits.stub_fit
+    server.NomicEmbedder = fits.Emb
+real_model = server.NomicEmbedder
+server.NomicEmbedder = lambda: (print("the model is loaded", flush=True), real_model())[1]
+class Fit: run = staticmethod(fit)
+held_at("fit", Fit, "run")
+server.LiveStore = type("LiveStore", (ls.LiveStore,), {
+    "__init__": lambda self, e: ls.LiveStore.__init__(self, e, fit_fn=lambda *a: Fit.run(*a))})
+held_at("warmup", ls.LiveStore, "warmup")
+held_at("drain", server, "_drain")
+held_at("schema", server.m3, "apply_schema")      # inside _ensure_schema: the first half of the schema is there
+held_at("save", handlers, "memory_save", lambda *a: a[3] == "the save in flight")      # not the drain's own saves
+server.main()
+'''
+
+
+def _record(i):
+    return {"memory_id": f"{i:032x}", "text": f"memory {i}: shelf {i} holds {i * 3} books", "session_key": "s",
+            "scope": None, "now": "2026-01-01T00:00:00+00:00", "thread": None, "facets": None, "save_concepts": None,
+            "supersedes": None, "files": None}
+
+
+class World:
+    """One store: its state folder, its environment, and the server processes started on it."""
+
+    def __init__(self, tmp_path, port, url="postgresql://127.0.0.1:1/nothing", **env):
+        self.here, self.state, self.port, self.url = tmp_path, tmp_path / "state", port, url
+        self.lock, self.procs = self.state / "server.lock", []
+        self.script = tmp_path / "stub_server.py"
+        self.script.write_text(SERVER, encoding="utf-8")
+        self.env = {**os.environ, "HERE": str(tmp_path), "DATABASE_URL": url, "AM_MCP_PORT": str(port),
+                    "AM_M3_BUFFER_PATH": str(self.state / "m3_buffer.jsonl"), "AM_M3_BOOTSTRAP_N": "3",
+                    "AM_M3_PROJECTOR_PATH": str(self.state / "projector.pkl"), "AM_M3_PROJECTOR_MODE": "bootstrap",
+                    "AM_MCP_INVOCATION_LOG": str(self.state / "calls.jsonl"), VERSION_ENV: "9.9.9",
+                    "PYTHONPATH": os.pathsep.join([FAKES, *filter(None, [os.environ.get("PYTHONPATH")])]), **env}
+
+    def seed(self, buffered, held):
+        """Saves waiting in the buffer file and in held/: enough for the next start to fit and place them all."""
+        (self.state / "held").mkdir(parents=True)
+        (self.state / "m3_buffer.jsonl").write_text(
+            "".join(json.dumps(_record(i)) + "\n" for i in range(buffered)), encoding="utf-8")
+        for i in range(buffered, buffered + held):
+            (self.state / "held" / f"{i:020d}-{i:032x}.json").write_text(json.dumps(_record(i)), encoding="utf-8")
+        self.ids = {f"{i:032x}" for i in range(buffered + held)}
+
+    def start(self, hold_at=""):
+        log = self.here / f"server{len(self.procs)}.log"
+        with open(log, "w") as out:
+            p = subprocess.Popen([sys.executable, str(self.script)], env={**self.env, "HOLD_AT": hold_at},
+                                 cwd=self.here, stdout=out, stderr=subprocess.STDOUT)
+        p.text = lambda: log.read_text(encoding="utf-8", errors="replace")
+        self.procs.append(p)
+        return p
+
+    def until(self, what, server, timeout=60):
+        t0 = time.monotonic()
+        while not what():
+            assert server.poll() is None, server.text()
+            assert time.monotonic() - t0 < timeout, server.text()
+            time.sleep(0.02)
+
+    def snapshot(self):
+        """Every file of the store but the lock, and the rows of every m3 table."""
+        files = {str(p.relative_to(self.state)): hashlib.sha256(p.read_bytes()).hexdigest()
+                 for p in self.state.rglob("*") if p.is_file() and p != self.lock}
+        with psycopg.connect(self.url, autocommit=True) as c:
+            tables = [r[0] for r in c.execute("select tablename from pg_tables where schemaname = 'public'")]
+            return files, {t: c.execute(f'select count(*) from "{t}"').fetchone()[0] for t in tables}
+
+    def check_whole(self, extra=0):
+        """What one server alone leaves: every memory once, one semantic node each, nothing waiting."""
+        with psycopg.connect(self.url, autocommit=True) as c:
+            rows = [r[0] for r in c.execute("select memory_id from m3_memory")]
+            nodes = dict(c.execute("select n.source_ref, count(*) from m3_node n join m3_space s on s.id = n.space_id "
+                                   "where s.name = 'semantic' and n.source_ref is not null group by 1").fetchall())
+        assert len(rows) == len(self.ids) + extra and self.ids <= set(rows)
+        assert nodes == dict.fromkeys(rows, 1)
+        assert not list((self.state / "held").iterdir()) and not (self.state / "held-failed").exists()
+        assert not (self.state / "m3_buffer.jsonl").exists()
+        from agent_memory.spaces.coordinate_sources import load_projector
+        assert load_projector(str(self.state / "projector.pkl")) is not None
+
+    def end(self):
+        for p in self.procs:                       # our own children only
+            p.kill(); p.wait(10)
+
+
+@pytest.fixture
+def world(tmp_path, free_port):
+    w = World(tmp_path, free_port)
+    yield w
+    w.end()
+
+
+@pytest.fixture
+def db_world(tmp_path, free_port, monkeypatch):
+    pg = provision.SystemPostgres()
+    if not pg.can_provision():
+        pytest.skip("no slopymem_template and not a superuser — " + provision.TEMPLATE_HINT)
+    monkeypatch.syspath_prepend(FAKES)             # the stub projector's class, to load what the server wrote
+    name = f"slopymem_test_lock_{os.getpid()}"
+    pg.create_database(name)
+    url = os.environ.get("TEST_DATABASE_URL", "postgresql:///x_test").rsplit("/", 1)[0] + "/" + name
+    w = World(tmp_path, free_port, url)
+    yield w
+    w.end()
+    subprocess.run(["dropdb", "--force", name], check=True)
+
+
+def _busy(w, second, holder):
+    """The second server ended with its own code, soon, and said who holds the store."""
+    t0 = time.monotonic()
+    assert second.wait(30) == store_server.EXIT_STORE_BUSY, second.text()
+    assert time.monotonic() - t0 < store_server.LOCK_WAIT_S + 10
+    assert "another server of this store is running or starting" in second.text()
+    assert f"pid {platform_ops.lock_state(w.lock)[1].split()[0]}" in second.text()
+    assert "the model is loaded" in holder.text() and "the model is loaded" not in second.text()
+    assert holder.poll() is None
+
+
+def _save(port, out):
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+
+    async def go():
+        async with streamable_http_client(f"http://127.0.0.1:{port}/mcp") as streams:
+            async with ClientSession(streams[0], streams[1]) as s:
+                await s.initialize()
+                return await s.call_tool("memory_save", {"text": "the save in flight"}, read_timeout_seconds=90.0)
+    out.append(json.loads(asyncio.run(go()).content[0].text))
+
+
+def _second_server_changes_nothing(w, point, buffered, held):
+    w.seed(buffered, held)
+    first, out, call = w.start(hold_at=point), [], None
+    if point == "save":                            # it is up and has drained; a save is on disk, not yet in the database
+        w.until(lambda: probe(w.port), first)
+        call = threading.Thread(target=_save, args=(w.port, out), daemon=True); call.start()
+    w.until((w.here / "reached").exists, first)
+    before = w.snapshot()
+    assert before[0]
+    _busy(w, w.start(), first)
+    assert w.snapshot() == before
+    (w.here / "go").write_text("x")
+    w.until(lambda: probe(w.port), first)
+    if call:
+        call.join(60)
+        assert out and out[0]["status"] == "saved", out
+    w.check_whole(extra=len(out))
+
+
+@pytest.mark.pg
+@pytest.mark.linux_only
+@pytest.mark.parametrize("point", ["warmup", "drain", "fit", "schema", "save"])
+def test_a_second_server_ends_without_touching_the_store(db_world, point):
+    _second_server_changes_nothing(db_world, point, 2, 2)
+
+
+@pytest.mark.embed
+@pytest.mark.pg
+@pytest.mark.linux_only
+@pytest.mark.parametrize("point", ["fit", "save"])
+def test_a_second_server_ends_without_touching_the_store_with_the_real_model(db_world, point):
+    db_world.env.update(REAL_MODEL="1", AM_M3_BOOTSTRAP_N="12")
+    _second_server_changes_nothing(db_world, point, 11, 2)
+
+
+@pytest.mark.pg
+@pytest.mark.linux_only
+def test_a_killed_holder_does_not_keep_the_next_server_from_the_store(db_world):
+    w = db_world
+    w.seed(2, 2)
+    first = w.start(hold_at="fit")
+    w.until((w.here / "reached").exists, first)
+    first.send_signal(signal.SIGKILL); first.wait(10)
+    second = w.start()
+    w.until(lambda: probe(w.port), second)
+    w.check_whole()
+
+
+HOLDER = """import sys, time
+from pathlib import Path
+from slopymemory import platform_ops
+assert platform_ops.hold_for_life(Path(sys.argv[1]), sys.argv[2], 0)
+print("held", flush=True); time.sleep(120)"""
+
+
+def test_a_server_that_finds_the_lock_held_names_the_holder_and_loads_nothing(world):
+    """No database and no model: this one runs on every system."""
+    world.state.mkdir()
+    holder = subprocess.Popen([sys.executable, "-c", HOLDER, str(world.lock), "4321 0.0.1"],
+                              stdout=subprocess.PIPE, text=True)
+    world.procs.append(holder)
+    assert holder.stdout.readline().strip() == "held"
+    p = world.start()
+    assert p.wait(60) == store_server.EXIT_STORE_BUSY, p.text()
+    assert "another server of this store is running or starting (pid 4321); this one ends without touching the store" in p.text()
+    assert [f.name for f in world.state.iterdir()] == ["server.lock"] and "the model is loaded" not in p.text()
+    holder.stdout.close()
+
+
+def test_a_running_server_writes_its_pid_and_version_in_the_lock(world):
+    p = world.start()                              # the database does not answer: it starts all the same
+    world.until(lambda: probe(world.port), p)
+    held, text = platform_ops.lock_state(world.lock)
+    assert held and text.split()[1:] == ["9.9.9"]
+    assert text.split()[0] == str(platform_ops.port_owner(world.port))
+
+
+def test_a_lock_file_that_cannot_be_opened_ends_the_server_with_its_name(world):
+    world.lock.mkdir(parents=True)
+    p = world.start()
+    assert p.wait(60) == 1
+    assert str(world.lock) in p.text() and "another server" not in p.text() and "Traceback" not in p.text()

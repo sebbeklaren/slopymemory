@@ -21,6 +21,12 @@ def state_dir() -> Path:
     return Path(settings.m3_buffer_path).parent
 
 
+def server_lock() -> Path:
+    """The lock a store's server holds for its life. Beside the files it protects, so an adopted store, or one store
+    reached from two homes, has one lock."""
+    return state_dir() / "server.lock"
+
+
 def _held() -> Path:
     return state_dir() / "held"
 

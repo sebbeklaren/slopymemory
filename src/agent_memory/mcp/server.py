@@ -7,6 +7,8 @@ nomic embedder + the m3 LiveStore (projector warm-loaded via `_store.warmup()`) 
 once at startup and stay warm.
 """
 import json
+import os
+import sys
 import threading
 import time
 import uuid
@@ -408,10 +410,34 @@ def _ensure_schema(conn: psycopg.Connection) -> None:
     m3.seed_spaces(conn)         # the m3_space rows that m3_node.space_id references
 
 
+EXIT_STORE_BUSY = 75       # another server holds the store; this one touched nothing (sysexits' "try again later")
+LOCK_WAIT_S = 3.0          # a look at the lock holds it for an instant; Windows may free a killed holder's lock late
+
+
+def _take_the_store() -> None:
+    """Hold the store's lock until this process ends, or end now. Everything a start does to a store (the buffer file,
+    held saves, the fit, the schema) is safe for one server at a time only."""
+    path = du.server_lock()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # The version the launcher started this server as: slopymemory.server.VERSION_ENV
+        if platform_ops.hold_for_life(path, f"{os.getpid()} {os.environ.get('SLOPYMEM_SERVER_VERSION') or '?'}", LOCK_WAIT_S):
+            return
+        holder = (platform_ops.lock_state(path)[1].split() or ["unknown"])[0]
+    except OSError as e:
+        print(f"memory server: the store's lock file {path} cannot be used ({e}); this server ends without touching the "
+              "store", flush=True)
+        sys.exit(1)
+    print(f"memory server: another server of this store is running or starting (pid {holder}); this one ends without "
+          "touching the store", flush=True)
+    sys.exit(EXIT_STORE_BUSY)
+
+
 def main() -> None:
     """The server starts with the database down: saves are held and retrievals answer `unavailable` until it
     answers; the schema-ensure runs on the first successful connection."""
     global _embedder, _store
+    _take_the_store()            # first: nothing of the store, and no model, before the lock
     _embedder = NomicEmbedder()  # load once, stay warm
     _store = LiveStore(_embedder)
     _store.warmup()
