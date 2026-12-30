@@ -207,7 +207,8 @@ know a release is out.
 - **What it never does:** add anything new to another program (no new harness registration, hook, offer line or
   PATH link; new offers wait for a manual `slopymem update`). Nothing runs on a timer or as a daemon.
 - **Backups:** before a store's server first runs newer code, its database is dumped to
-  `~/.slopymemory/backups/<store>/<old-version>.dump` (the newest 2 are kept). A failed dump leaves that store
+  `~/.slopymemory/backups/<store>/<old-version>.dump`, named by the version the data was last started on (the newest
+  2 are kept). A failed dump leaves that store
   stopped, with the reason told.
 - **Told once:** the result is shown to you at the next session start and to the agent in its first tool reply. The
   log is `~/.slopymemory/logs/update.log`; `slopymem update --notes` shows what the last update changed.

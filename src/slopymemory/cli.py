@@ -298,12 +298,14 @@ def _changes_between(changelog: str, old: str, new: str) -> str:
 
 
 def _newest_section(changelog: str) -> str:
+    """The newest released section: one headed by a version, never `## Unreleased`."""
     out = []
     for line in changelog.splitlines():
-        if re.match(r"^## \S+\s*$", line):
+        if m := re.match(r"^## (\S+)\s*$", line):
             if out:
                 break
-            out.append(line)
+            if updates.parse(m.group(1)):
+                out.append(line)
         elif out:
             out.append(line)
     return "\n".join(out).strip()

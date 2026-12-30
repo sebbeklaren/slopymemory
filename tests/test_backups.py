@@ -260,3 +260,85 @@ def test_starting_again_after_the_new_server_died_does_not_cost_the_pre_update_b
     migrating.crash.unlink()
     server.ensure_up(migrating, deadline_s=30)
     assert migrating.backup.read_text() == "pre-update"
+
+
+def test_a_failed_start_on_an_older_version_does_not_cost_the_pre_update_backup(migrating, monkeypatch):
+    """Updated, then rolled back to a version whose server dies, then forward again: the last step needs no new backup."""
+    def start(version, dies):
+        migrating.crash.touch() if dies else migrating.crash.unlink(missing_ok=True)
+        monkeypatch.setattr(updates, "installed", lambda: version)
+        if dies:
+            with pytest.raises(server.ServerNotUp, match="exited with code 3"):
+                server.ensure_up(migrating, deadline_s=30)
+        else:
+            server.ensure_up(migrating, deadline_s=30)
+            server.stop(migrating)
+        return backups.recorded(migrating)
+
+    assert start("0.0.2", dies=False) == "0.0.2" and migrating.backup.read_text() == "pre-update"
+    assert start("0.0.1", dies=True) == "0.0.2"
+    assert start("0.0.2", dies=False) == "0.0.2" and migrating.backup.read_text() == "pre-update"
+
+
+def test_an_older_version_that_comes_up_is_recorded(migrating, monkeypatch):
+    (migrating.path() / "code-version").write_text("0.0.2\n")
+    monkeypatch.setattr(updates, "installed", lambda: "0.0.1")
+    server.ensure_up(migrating, deadline_s=30)
+    assert backups.recorded(migrating) == "0.0.1" and not migrating.backup.exists()
+
+
+def test_a_version_that_cannot_be_recorded_refuses_the_start_with_the_reason(tmp_home, free_port, monkeypatch, pg_dump_on_path):
+    st = _store(tmp_home, free_port)
+    (st.path() / "code-version").mkdir(parents=True)              # no file can take its place
+    spawned = []
+    monkeypatch.setattr(server, "spawn_detached", lambda s: spawned.append(s))
+    with pytest.raises(server.ServerNotUp, match="could not be recorded") as e:
+        server.ensure_up(st, deadline_s=2)
+    assert "not started on the new code" in str(e.value) and "SETUP.md#update" in str(e.value) and spawned == []
+
+
+def test_two_dumps_at_once_never_write_the_same_file(tmp_home, free_port, pg_dump_on_path):
+    """A launcher killed alone leaves its pg_dump writing while the next launcher starts one."""
+    st = _store(tmp_home, free_port)
+    inner, outer = FakeRun(), FakeRun()
+
+    def run(cmd, **kw):
+        backups.dump(st, run=inner)
+        return outer(cmd, **kw)
+
+    out = backups.dump(st, run=run)
+    a, b = (r.calls[0][0][r.calls[0][0].index("-f") + 1] for r in (inner, outer))
+    assert a != b and list(out.parent.iterdir()) == [out]
+
+
+def test_a_dump_removes_only_part_files_no_dump_can_still_be_writing(tmp_home, free_port, pg_dump_on_path):
+    st = _store(tmp_home, free_port)
+    folder = tmp_home / "backups" / "s"; folder.mkdir(parents=True)
+    old, fresh = folder / "0.0.1.dump.part", folder / "0.0.1.dump.abcd.part"
+    old.touch(); fresh.touch()
+    os.utime(old, (time.time() - 2 * 86400,) * 2)
+    out = backups.dump(st, run=FakeRun())
+    assert sorted(folder.iterdir()) == sorted([out, fresh])
+
+
+def test_the_dump_and_then_the_record_are_on_disk_before_the_server_starts(tmp_home, free_port, monkeypatch, pg_dump_on_path):
+    st = _store(tmp_home, free_port)
+    events, fsync, replace = [], os.fsync, platform_ops.replace_durably
+    monkeypatch.setattr(os, "fsync", lambda fd: (events.append(("synced", os.fstat(fd).st_ino)), fsync(fd))[1])
+
+    def durable(tmp, path):
+        events.append(("renamed", tmp.stat().st_ino, path.name))
+        replace(tmp, path)
+
+    def spawn(s):
+        events.append(("spawned",))
+        raise RuntimeError("far enough")
+
+    monkeypatch.setattr(platform_ops, "replace_durably", durable)
+    monkeypatch.setattr(server, "spawn_detached", spawn)
+    with pytest.raises(RuntimeError, match="far enough"):
+        server.ensure_up(st)
+    renamed = [e for e in events if e[0] == "renamed"]
+    assert [e[2] for e in renamed] == ["unknown.dump", "code-version"] and events[-1] == ("spawned",)
+    for e in renamed:
+        assert ("synced", e[1]) in events[:events.index(e)]

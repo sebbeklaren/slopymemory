@@ -1,18 +1,23 @@
 """A backup of a store's database before its server first runs newer code: a schema change in an update must
-never be the only copy of the data. `<state>/code-version` records the version that last started the store
-(written before its server runs, whether or not it then comes up); when it is absent or older than the installed one,
-`pg_dump` writes `<home>/backups/<store>/<old-version>.dump` first."""
+never be the only copy of the data. `<state>/code-version` records the version the data was last started
+on; when it is absent or older than the installed one, `pg_dump` writes `<home>/backups/<store>/<that version>.dump`
+first, and the installed version is recorded before its server runs, whether or not it then comes up. A start that
+needed no backup (an older version) is recorded once its server answers."""
 from __future__ import annotations
 
+import contextlib
 import os
+import secrets
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 from . import paths, platform_ops, updates
 from .store import Store
 
 KEEP = 2
+STALE_PART_S = 86400                       # a `.part` this old belongs to no pg_dump still writing
 PG_ROOT = Path("/usr/lib/postgresql")      # Debian layout: one folder per installed major
 
 
@@ -32,7 +37,7 @@ def recorded(store: Store) -> str | None:
 
 
 def needed(store: Store) -> bool:
-    """True when the store has not started on this version yet: no record, an unreadable one, or an older one."""
+    """True when no start has been attempted on this version yet: no record, an unreadable one, or an older one."""
     old = recorded(store)
     if old is None:
         return True
@@ -40,8 +45,27 @@ def needed(store: Store) -> bool:
     return old_v is None or new_v is None or old_v < new_v
 
 
+def _sync(file: Path) -> None:
+    with open(file, "r+b") as f:            # Windows syncs only a file open for writing
+        os.fsync(f.fileno())
+
+
 def mark(store: Store) -> None:
-    paths.write_atomic(_file(store), updates.installed() + "\n")
+    """Record the installed version, on disk when this returns. BackupFailed when it cannot be: an unrecorded start
+    would have a later one back up over this backup."""
+    if recorded(store) == updates.installed():
+        return
+    f = _file(store)
+    tmp = f.with_name(f.name + ".tmp")
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(updates.installed() + "\n", encoding="utf-8", newline="\n")
+        _sync(tmp)
+        platform_ops.replace_durably(tmp, f)
+    except OSError as e:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        raise BackupFailed(f"the version could not be recorded: {e}") from e
 
 
 def _binary(store: Store) -> str:
@@ -67,9 +91,14 @@ def dump(store: Store, run=subprocess.run) -> Path:
     exe = _binary(store)
     folder = paths.home() / "backups" / store.name
     final = folder / f"{recorded(store) or 'unknown'}.dump"
-    tmp = final.with_name(final.name + ".part")
+    # a name of its own: a launcher killed alone leaves its pg_dump writing while the next one starts another
+    tmp = final.with_name(f"{final.name}.{secrets.token_hex(4)}.part")
     try:
         folder.mkdir(parents=True, exist_ok=True)
+        for left in folder.glob("*.part"):
+            with contextlib.suppress(OSError):
+                if time.time() - left.stat().st_mtime > STALE_PART_S:
+                    left.unlink()
         # a passfile by a relative name, beside it (libpq on Windows loses a non-ASCII path to it)
         conninfo, cwd = platform_ops.pg_tool_conninfo(store.server_env()["DATABASE_URL"])
         r = run([exe, "-Fc", "-f", str(tmp), "-d", conninfo], capture_output=True, text=True, encoding="utf-8",
@@ -77,11 +106,12 @@ def dump(store: Store, run=subprocess.run) -> Path:
         if r.returncode != 0:
             lines = (r.stderr or "").strip().splitlines()
             raise BackupFailed(lines[0] if lines else f"pg_dump exited with code {r.returncode}")
-        tmp.replace(final)
+        _sync(tmp)
+        platform_ops.replace_durably(tmp, final)
     except subprocess.TimeoutExpired:
         raise BackupFailed("pg_dump did not finish within 600 s") from None
     except OSError as e:
-        raise BackupFailed(f"pg_dump could not run: {e}") from e
+        raise BackupFailed(f"pg_dump could not run or its file could not be kept: {e}") from e
     finally:
         tmp.unlink(missing_ok=True)
     for old in sorted(folder.glob("*.dump"), key=lambda f: f.stat().st_mtime, reverse=True)[KEEP:]:

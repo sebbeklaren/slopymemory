@@ -5,7 +5,7 @@ restart each running store with `slopymem stop <name>` and `slopymem start <name
 
 ## Unreleased
 
-- Linux too: the backup made before an update's first start is no longer overwritten with newer data when that start is
+- Fixed: the backup made before an update's first start is no longer overwritten with newer data when that start is
   cut short (the session killed, or the server stopping before it answers) and the store is started again.
 
 ## 0.7.0
