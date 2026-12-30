@@ -155,7 +155,9 @@ def db_world(tmp_path, free_port, monkeypatch):
     try:
         w.end()
     finally:
-        subprocess.run(["dropdb", "--force", name], check=True)
+        # Not --force: it fails when autovacuum is in the database, which only a superuser may end. Without it Postgres ends
+        # autovacuum itself, and waits 5 s for the connections of the servers killed above.
+        subprocess.run(["dropdb", name], check=True)
 
 
 def _busy(w, second, holder):
@@ -227,6 +229,25 @@ def test_a_killed_holder_does_not_keep_the_next_server_from_the_store(db_world):
     second = w.start()
     w.until(lambda: probe(w.port), second)
     w.check_whole()
+
+
+@pytest.mark.pg
+@pytest.mark.linux_only
+def test_a_buffered_text_with_a_line_break_that_json_does_not_escape_is_read_whole(db_world, monkeypatch):
+    import dataclasses
+    from datetime import datetime
+    from agent_memory.spaces import live_store_state as ls
+    w = db_world
+    w.seed(0, 0)
+    monkeypatch.setattr(ls, "settings", dataclasses.replace(ls.settings, m3_buffer_path=str(w.state / "m3_buffer.jsonl")))
+    texts = {f"{i:032x}": f"first{c}second {i}" for i, c in enumerate(("\u2028", "\u2029", "\x85", "\r", "\r\n"))}
+    for mid, text in texts.items():
+        ls.LiveStore(None)._wal_append(mid, text, "s", None, datetime.fromisoformat(_record(0)["now"]))
+    w.ids = set(texts)
+    w.until(lambda: probe(w.port), w.start())
+    w.check_whole()
+    with psycopg.connect(w.url) as c:
+        assert dict(c.execute("select memory_id, text from m3_memory").fetchall()) == texts
 
 
 def _ended_at(w, point, how="kill"):

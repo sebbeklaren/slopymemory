@@ -121,7 +121,7 @@ class LiveStore:
             return
         if wal.exists():                                        # recover
             self._unsettled = True
-            for ln in wal.read_text(encoding="utf-8").splitlines():
+            for ln in wal.read_text(encoding="utf-8").split("\n"):     # not splitlines: a text may hold U+2028 or U+0085
                 if not ln.strip():
                     continue
                 r = json.loads(ln)
