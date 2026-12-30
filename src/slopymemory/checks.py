@@ -214,9 +214,14 @@ def _registry() -> Finding:
     return Finding(not problems, "; ".join(problems) or f"{len(stores)} store(s), {len(reg.links)} link(s), no collisions")
 
 
+def _task_row(problem: platform_ops.TaskProblem, store: str) -> str:
+    return problem.what + (f"; `slopymem start {store}` recreates it (a running server is left alone)" if problem.startable else "")
+
+
 def _servers() -> Finding:
     rows = []
-    bad = False
+    bad = warn = False
+    embedded = None
     try:
         for st in all_stores():
             up = srv.probe(st.port)
@@ -224,11 +229,21 @@ def _servers() -> Finding:
             rows.append(f"{st.name}: port {st.port} {'up' if up else 'down'}" + (f" (pid {pid})" if pid else ""))
             if pid and not up:
                 bad = True; rows[-1] += " — a process holds the port but does not answer HTTP"
+            # Windows: the Scheduled Task that starts it (None on Linux); a start without it falls back and says so
+            if problem := platform_ops.task_problem(paths.home(), f"store-{st.name}"):
+                warn = True; rows[-1] += f" — {_task_row(problem, st.name)}"
+            if st.postgres == "embedded" and embedded is None:
+                embedded = st.name
     except RuntimeError as e:          # pid_on_port: ss not found (the message names iproute2 and the anchor)
         return Finding(False, str(e))
     except OSError as e:
         return Finding(False, platform_ops.port_lookup_failed(e))
-    return Finding(not bad, "; ".join(rows) or "no stores")
+    if embedded is not None and (problem := platform_ops.task_problem(paths.home(), "postgres")):
+        warn = True; rows.append(f"embedded Postgres: {_task_row(problem, embedded)}")
+    if left := platform_ops.leftover_requests(paths.home()):
+        warn = True; rows.append(f"left by an interrupted start, with environment values in it: {', '.join(map(str, left))} — "
+                                 f"delete it (the next server start does too)")
+    return Finding(not bad, "; ".join(rows) or "no stores", warn=warn)
 
 
 def _harnesses() -> Finding:
@@ -509,8 +524,10 @@ CHECKS: list[Check] = [
           "slopymem install-model (once, about 0.5 GB, needs the network)", _model),
     Check("registry", "a directory resolves to the wrong store, or two stores collide", "registry parses; every linked store exists; no two stores share a port or database",
           "cat ~/.slopymemory/registry.toml; slopymem list", "slopymem unlink / link; fix the port in store.toml", _registry),
-    Check("servers", "tools hang or the launcher reports 'no server answering'", "each store's server answers HTTP on its port",
-          "slopymem list; ss -ltnp | grep 87", "slopymem start <store>; read ~/.slopymemory/logs/<store>.log", _servers),
+    Check("servers", "tools hang or the launcher reports 'no server answering'", "each store's server answers HTTP on its port; on Windows also that the "
+          "Scheduled Task which starts it (and the one for the embedded Postgres) is there and runs this install's pythonw.exe "
+          "(a missing or broken one is a WARN: the next start falls back to a direct start, which may end with the session)",
+          "slopymem list; ss -ltnp | grep 87", "slopymem start <store> (on Windows it also recreates a missing or broken Scheduled Task, the store's and Postgres's, also while they run); read ~/.slopymemory/logs/<store>.log", _servers),
     Check("harnesses", "the agent has no memory tools", "each detected harness has slopymem-mcp registered at user scope; "
           "also reports when a harness's own file memory was switched off by `slopymem harness-memory off` — see SETUP.md#harness-memory",
           "claude mcp list; codex mcp list", "slopymem register; `slopymem harness-memory on` to bring a harness's own file memory back",

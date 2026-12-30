@@ -222,3 +222,24 @@ def test_ensure_up_leaves_the_embedded_postgres_alone_for_a_system_store(tmp_hom
 @pytest.fixture(autouse=True)
 def _backup_step_passes(fake_pg_dump):
     """These tests start stores that have no real database; the backup before a first start is not their subject."""
+
+
+def test_spawn_detached_starts_the_server_outside_the_session_by_the_store_s_task(tmp_home, free_port, monkeypatch):
+    """Windows starts it through the store's Scheduled Task (platform_ops.popen_outside_session); the server's
+    command, env, folder and log are what they were, and its port and the start deadline go with it."""
+    st = Store(name="s", dialect="coding", port=free_port, database="s_db", postgres="system"); st.save()
+    seen = []
+
+    class Started:
+        pid, returncode = 99, None
+        def poll(self): return None
+
+    monkeypatch.setattr(platform_ops, "popen_outside_session",
+                        lambda home, purpose, args, **kw: (seen.append((home, purpose, args, kw)), Started())[1])
+    p = server.spawn_detached(st)
+    (home, purpose, args, kw), = seen
+    assert home == tmp_home and purpose == "store-s" and args == server.server_command(st)
+    assert kw["cwd"] == st.path() and kw["log"] == st.log_file()
+    assert kw["env"]["AM_MCP_PORT"] == str(free_port) and kw["ready_port"] == free_port
+    assert kw["wait_s"] == server.DEADLINE_S and p.pid == 99
+    assert set(kw["keep_env"]) == set(st.server_env())               # the store's own settings, whatever their names

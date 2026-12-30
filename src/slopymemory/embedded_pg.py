@@ -4,8 +4,9 @@ module runs ONE cluster from them under `paths.embedded_pg_dir()` for a machine 
 - Started on demand (`ensure_running`, before a store server whose `postgres = "embedded"`) with `pg_ctl`, which
   daemonizes the postmaster: on Linux it outlives the launcher and the session that started it, exactly as the
   store servers do. On Windows, under the MCP SDK's client, it was measured ending with the session that started
-  it (the cluster then recovers at its next start; committed saves survive) — the open Windows session-survival
-  item, measured later in the plan. Stopped only on request (`stop`).
+  it (the cluster then recovers at its next start; committed saves survive): there `pg_ctl start` is run by the
+  home's Scheduled Task (`platform_ops.run_outside_session`), as the store servers are. Stopped only on request
+  (`stop`).
 - Linux: no TCP port, ever: the server listens on a unix socket IN the data directory (which initdb makes 0700, so
   only the owner reaches it) — nothing to collide with a system Postgres. The socket file name still carries a port
   number, so it is pinned (a PGPORT in the environment would otherwise rename the socket under us). The cluster's
@@ -162,22 +163,30 @@ class EmbeddedPostgres:
 
     # -- lifecycle ------------------------------------------------------------------------------------------
 
-    def _run(self, tool: str, args: list[str], timeout: float) -> str:
+    def _run(self, tool: str, args: list[str], timeout: float, outside: bool = False) -> str:
         """Run one of the wheel's binaries; a failure carries the tool's OWN reason (its stderr) and the anchor,
         never `returned non-zero exit status N`.
         Its output goes to files, not pipes: on Windows the postmaster `pg_ctl start` leaves running inherits them, and
-        a pipe would never reach its end (measured). Read as UTF-8, whatever the console's code page."""
+        a pipe would never reach its end (measured). Read as UTF-8, whatever the console's code page.
+        `outside`: what it leaves running must outlive the session (`pg_ctl start`): on Windows it is run through the
+        home's Scheduled Task (`platform_ops.run_outside_session`)."""
         if (reason := unavailable_reason()) is not None:
             raise InitRefused(f"{reason} — see SETUP.md#postgres")
-        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-            try:
-                done = subprocess.run([program(tool), *args], stdin=subprocess.DEVNULL,
-                                      stdout=out, stderr=err, timeout=timeout)
-            except subprocess.TimeoutExpired as e:
-                raise InitRefused(f"{tool} did not finish within {timeout:g} s — log: {self.log_file()} — see SETUP.md#postgres") from e
-            stdout, stderr = _text(out), _text(err)
-        if done.returncode != 0:
-            reason = stderr.strip() or stdout.strip() or f"exited with code {done.returncode}"
+        try:
+            if outside:
+                code, out, err = platform_ops.run_outside_session(self.pgdata.parent, "postgres", [program(tool), *args],
+                                                                  timeout=timeout, note_log=self.log_file())
+                stdout, stderr = _decode(out), _decode(err)
+            else:
+                with tempfile.TemporaryFile() as o, tempfile.TemporaryFile() as e:
+                    code = subprocess.run([program(tool), *args], stdin=subprocess.DEVNULL,
+                                          stdout=o, stderr=e, timeout=timeout,
+                                          **platform_ops.no_window_kwargs()).returncode
+                    stdout, stderr = _text(o), _text(e)
+        except subprocess.TimeoutExpired as e:
+            raise InitRefused(f"{tool} did not finish within {timeout:g} s — log: {self.log_file()} — see SETUP.md#postgres") from e
+        if code != 0:
+            reason = stderr.strip() or stdout.strip() or f"exited with code {code}"
             raise InitRefused(f"{tool}: {reason} — log: {self.log_file()} — see SETUP.md#postgres")
         return stdout
 
@@ -257,7 +266,7 @@ class EmbeddedPostgres:
         # log, so pg_ctl's output closes when it exits (without -l it would hang us).
         options, _ = platform_ops.pg_listen_args(self.pgdata, _port(self.pgdata), passfile(self.pgdata))
         self._run("pg_ctl", ["-D", str(self.pgdata), "-w", "-t", str(START_TIMEOUT_S), "-o", options,
-                             "-l", str(self.log_file()), "start"], timeout=START_TIMEOUT_S + 30)
+                             "-l", str(self.log_file()), "start"], timeout=START_TIMEOUT_S + 30, outside=True)
 
     def ensure_running(self) -> None:
         """Start the cluster if it is not answering — initdb first when the data dir is not a cluster yet. Two
@@ -294,7 +303,8 @@ class EmbeddedPostgres:
         if (reason := unavailable_reason()) is not None:
             raise InitRefused(f"{reason} — see SETUP.md#postgres")
         result = subprocess.run([program("pg_ctl"), "-D", str(self.pgdata), "status"],
-                                capture_output=True, stdin=subprocess.DEVNULL, timeout=30)      # starts nothing: pipes are safe
+                                capture_output=True, stdin=subprocess.DEVNULL, timeout=30,      # starts nothing: pipes are safe
+                                **platform_ops.no_window_kwargs())
         if result.returncode == 0:
             return True
         if result.returncode == 3:
@@ -384,7 +394,7 @@ class EmbeddedPostgres:
         if (reason := unavailable_reason()) is not None:
             return f"embedded Postgres: unavailable — {reason}"
         version = _decode(subprocess.run([program("postgres"), "--version"], capture_output=True,
-                                         stdin=subprocess.DEVNULL).stdout).strip() or "PostgreSQL (version unknown)"
+                                         stdin=subprocess.DEVNULL, **platform_ops.no_window_kwargs()).stdout).strip() or "PostgreSQL (version unknown)"
         version = version.replace("postgres (PostgreSQL)", "PostgreSQL")
         if self.is_running():
             row = self._one("select default_version from pg_available_extensions where name = 'vector'")

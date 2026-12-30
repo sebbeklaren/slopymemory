@@ -169,6 +169,11 @@ def cmd_list(a) -> int:
     return 0
 
 
+def _task_purposes(stores: list[Store]) -> list[str]:
+    """What this home's Scheduled Tasks (Windows) start for these stores."""
+    return [f"store-{st.name}" for st in stores] + (["postgres"] if any(st.postgres == "embedded" for st in stores) else [])
+
+
 def cmd_start(a) -> int:
     if (rc := _bad_name(a.store)) is not None:
         return rc
@@ -179,7 +184,11 @@ def cmd_start(a) -> int:
         srv.ensure_up(st)
     except srv.ServerNotUp as e:
         return fail(str(e))
-    print(f"{st.name} up on port {st.port}"); return 0
+    print(f"{st.name} up on port {st.port}")
+    for purpose in _task_purposes([st]):            # Windows: also when it was up already, and no start made them anew
+        if said := platform_ops.repair_task(paths.home(), purpose):
+            print(said)
+    return 0
 
 
 def cmd_stop(a) -> int:
@@ -235,9 +244,16 @@ def cmd_remove(a) -> int:
     except Exception as e:
         errors.append(f"rmtree: {e}")
     reg = Registry.load(); reg.links = [l for l in reg.links if l.store != st.name]; reg.save()
+    try:
+        if task := platform_ops.remove_task(paths.home(), f"store-{st.name}"):
+            print(f"removed the Scheduled Task {task}")
+    except (OSError, subprocess.SubprocessError) as e:
+        task_rc = fail(str(e))
+    else:
+        task_rc = 0
     if errors:
         return fail("state directory not fully removed: " + "; ".join(errors) + " — see SETUP.md#registry")
-    print(f"removed {st.name}"); return 0
+    print(f"removed {st.name}"); return task_rc
 
 
 def cmd_doctor(a) -> int:
@@ -788,7 +804,14 @@ def cmd_uninstall(a) -> int:
     codex_kept = (not hm_unreadable and hm_status.get("codex", "").startswith("unknown (")
                   and hm.has_record("codex"))
     names = ", ".join(st.name for st in stores) or "none"
-    if not home.exists() and not to_unregister and not offer_files and not hook_files and not has_link and not to_restore and not hm_unreadable and not codex_kept:
+    try:                                    # Windows: the tasks that start this home's servers; none on Linux
+        tasks, tasks_unreadable = platform_ops.list_tasks(home), None
+    except (OSError, subprocess.SubprocessError) as e:
+        tasks, tasks_unreadable = [], str(e)
+    task_purposes = _task_purposes(stores)
+    if pgdir.exists() and "postgres" not in task_purposes:
+        task_purposes.append("postgres")
+    if not home.exists() and not to_unregister and not offer_files and not hook_files and not has_link and not to_restore and not hm_unreadable and not codex_kept and not tasks:
         print(f"nothing to uninstall: {home} does not exist and no harness has the launcher registered"); return 0
     print("uninstall will remove:")
     if hm_unreadable:
@@ -800,6 +823,11 @@ def cmd_uninstall(a) -> int:
               f"restore by hand: codex features enable memories")
     if pgdir.exists():                      # its binaries live in the venv: a cluster left running would outlive them
         print("  (first: stop the embedded Postgres if it is running — its data is kept" + ("" if a.data else " unless --data") + ")")
+    if tasks:
+        print(f"  the Scheduled Tasks {', '.join(tasks)}")
+    elif tasks_unreadable:
+        print(f"  the Scheduled Tasks of this home: not listed ({tasks_unreadable}); removed if there: "
+              + (", ".join(platform_ops.task_name(home, p) for p in task_purposes) or "none known"))
     print(f"  the venv {venv}" + ("" if venv.exists() else " (not there)"))
     print("  harness registrations: " + (", ".join(h.name for h in to_unregister) or "none"))
     print("  the offer line in: " + (", ".join(str(f) for _, f in offer_files) or "none present"))
@@ -838,6 +866,7 @@ def cmd_uninstall(a) -> int:
             srv.stop(st)
         except RuntimeError as e:
             rc = fail(str(e))
+    platform_ops.sweep_requests(home)       # Windows: they hold environment values; before anything can end this early
     if a.data:
         for st in stores:
             pg = postgres(st.postgres)
@@ -859,6 +888,12 @@ def cmd_uninstall(a) -> int:
                         f"nothing more was removed — the venv is KEPT, pg_ctl lives in it. Stop the cluster by hand:\n"
                         f"  {pg_ctl} -D {pgdir} -m fast stop\n"
                         f"(or, if pg_ctl cannot: kill -TERM $(head -1 {pgdir / 'postmaster.pid'})), then run `slopymem uninstall` again")
+    if tasks or tasks_unreadable:           # nothing they started runs any more
+        try:
+            for name in platform_ops.remove_tasks(home, task_purposes):
+                print(f"removed the Scheduled Task {name}")
+        except (OSError, subprocess.SubprocessError) as e:
+            rc = fail(str(e))
     if a.data:
         rc |= _rmtree(stores_dir) | _rmtree(pgdir) | _rmtree(pgdir.with_name(pgdir.name + ".lock"))
         rc |= _rmtree(embedded_pg.port_file(pgdir)) | _rmtree(embedded_pg.passfile(pgdir))   # on TCP (Windows) only
@@ -882,7 +917,7 @@ def cmd_uninstall(a) -> int:
                 print(f"removed the command link {cl.link(link_bin)}")
         except OSError as e:
             rc = fail(f"the command link {cl.link(link_bin)} could not be removed: {e}")
-    rc |= _rmtree(logs)
+    rc |= _rmtree(logs) | _rmtree(home / "run")     # run/: the Scheduled Tasks' start results (Windows)
     for mark in ("noticed", "command-link-declined", "update-result.json"):   # carried across an update, never across a reinstall
         rc |= _rmtree(home / mark)
     if reg.exists():

@@ -1,7 +1,8 @@
-import os, socket, http.server, threading
+import os, socket, http.server, subprocess, threading
 import pytest
 
 
+_REAL_RUN = subprocess.run                     # read at import, before any test patches it
 REAL_HOME = os.path.expanduser("~")          # read at import, before any test points HOME somewhere else
 from live_files import snapshot                 # tests/live_files.py: shared with test_live_guard.py
 from portable import WINDOWS, fake_program
@@ -47,10 +48,28 @@ def _no_real_claude_version(monkeypatch):
     monkeypatch.setattr(claude_code.HARNESS, "version_note", None, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _fakes_get_their_variables(monkeypatch):
+    """On Windows a store server started through its Scheduled Task gets a named part of the environment: the fake
+    servers' own variables are asked for here (inherited by the launcher subprocesses the tests start)."""
+    if WINDOWS:
+        monkeypatch.setenv("SLOPYMEM_SERVER_ENV", "FAKE_MCP_FILES,FAKE_MCP_MEMORY,FAKE_MCP_ONCE,FAKE_MCP_RETRIEVE,STUB_DIR")
+
+
 @pytest.fixture
 def tmp_home(tmp_path, monkeypatch):
+    """A throwaway home. On Windows the Scheduled Tasks a test's starts made for it are deleted after the test, so a
+    run leaves none behind in the machine's Task Scheduler."""
     monkeypatch.setenv("SLOPYMEM_HOME", str(tmp_path / "home"))
-    return tmp_path / "home"
+    yield tmp_path / "home"
+    # Before the test's own patches are undone: a fake `subprocess.run` (some fail the test when anything runs) or
+    # IS_WINDOWS off means no real start made a task, so nothing is asked.
+    from slopymemory import platform_ops
+    if WINDOWS and platform_ops.IS_WINDOWS and platform_ops.subprocess.run is _REAL_RUN:
+        try:
+            platform_ops.remove_tasks(tmp_path / "home")
+        except OSError:
+            pass
 
 
 @pytest.fixture

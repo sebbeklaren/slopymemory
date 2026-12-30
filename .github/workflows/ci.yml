@@ -7,7 +7,8 @@
 #                 real session through the launcher over stdio — memory_init, twelve saves, a retrieve that must bring
 #                 the TEXT back — then the doctor
 #   e2e-windows   install.ps1 -Yes on Windows PowerShell 5.1 from an archive of this commit, its home under a path with
-#                 a space and a non-ASCII letter; the same session; the store and its Postgres stopped and started, and
+#                 a space and a non-ASCII letter; the same session, whose server and Postgres must outlive it (started
+#                 by per-user Scheduled Tasks, no console); the store and its Postgres stopped and started, and
 #                 a new session's retrieve must bring the text back; then install.ps1 again on PowerShell 7 over the
 #                 install, and the retrieve once more
 # The runner image is pinned rather than ubuntu-latest, so a new image arrives as an edit here that CI proves first.
@@ -76,6 +77,11 @@ jobs:
           $json
           $plan = $json | ConvertFrom-Json
           if ($plan.blockers.Count -or $plan.long_paths -isnot [bool] -or $plan.update_check.enabled -or $plan.auto_update.enabled) { Write-Output "FAIL: not the plan expected of this runner"; exit 1 }
+          if (@($plan.scheduled_tasks.names).Count -ne 2 -or -not (@($plan.writes) -match '^Task Scheduler: \\slopymemory\\')) { Write-Output "FAIL: the plan does not name the Scheduled Tasks"; exit 1 }
+      - name: the Scheduled Tasks the tests made (each test's throwaway home deletes its own; listed, not failed)
+        run: |
+          $left = @(schtasks.exe /Query /FO CSV /NH | Select-String -SimpleMatch '\slopymemory\')
+          Write-Output "tasks left in \slopymemory\: $($left.Count)"; $left | ForEach-Object { $_.Line }
 
   e2e-embedded:
     runs-on: ubuntu-26.04
@@ -141,6 +147,71 @@ jobs:
           & $env:VPY scripts\e2e_stdio.py --project "$env:RUNNER_TEMP\proj"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if (-not (Select-String -Quiet -Pattern 'postgres = "embedded"' "$env:SLOPYMEM_HOME\stores\proj\store.toml")) { Write-Output "the store is not on the embedded Postgres"; exit 1 }
+      - name: the store server and its Postgres outlived the session, started by the Scheduled Tasks, with no console window
+        # The session above has ended (its launcher and the MCP SDK's client are gone). Both must still answer; their
+        # logs must say they were started through the Scheduled Task (not the direct start it falls back to); neither
+        # may have a visible console window. A detached child has a console of its own WITHOUT a window
+        # (CREATE_NO_WINDOW), so the probe attaches to each process's console (FreeConsole, then AttachConsole(pid))
+        # and asks for its window (GetConsoleWindow, IsWindowVisible). Two controls calibrate the probe first: a
+        # process started with DETACHED_PROCESS (no console: AttachConsole must fail) and one with CREATE_NEW_CONSOLE
+        # (a console with a window).
+        run: |
+          schtasks.exe /Query /FO LIST /V /TN "\slopymemory\" 2>$null | Select-String -Pattern 'TaskName|Task To Run|Logon Mode|Run As User|Last Result'
+          $py = @'
+          import ctypes, subprocess, sys, time
+          from slopymemory import paths, platform_ops, server
+          from slopymemory.embedded_pg import EmbeddedPostgres
+          from slopymemory.store import Store
+          st = Store.load("proj")
+          time.sleep(3)                                          # anything the session's end takes with it is gone by now
+          up, pg_up = server.probe(st.port), EmbeddedPostgres(paths.embedded_pg_dir()).is_running()
+          pg_port = int((paths.home() / "pg-port").read_text(encoding="utf-8").strip())
+          names = platform_ops.list_tasks(paths.home())
+          lines = {f.name: [l for l in f.read_text(encoding="utf-8", errors="replace").splitlines() if "Scheduled Task" in l]
+                   for f in (st.log_file(), paths.embedded_pg_dir() / "log")}
+          # measured, not judged: may another program write to Postgres's log while Postgres runs? (its start line is
+          # written before pg_ctl opens the log, because one written after was lost)
+          for how, opened in (("append-only", platform_ops.open_append), ("plain", platform_ops._open_plain)):
+              try:
+                  opened(paths.embedded_pg_dir() / "log").close(); print(f"Postgres's log, opened {how} while it runs: allowed")
+              except OSError as e:
+                  print(f"Postgres's log, opened {how} while it runs: refused: {e}")
+          k = ctypes.WinDLL("kernel32", use_last_error=True)
+          u = ctypes.WinDLL("user32")
+          k.GetConsoleWindow.restype = ctypes.c_void_p
+          def console(pid):
+              """(has a console, its window, visible) of the process, from attaching to its console."""
+              k.FreeConsole()
+              if not k.AttachConsole(pid):
+                  return (False, None, False, ctypes.get_last_error())
+              hwnd = k.GetConsoleWindow()
+              visible = bool(hwnd) and bool(u.IsWindowVisible(ctypes.c_void_p(hwnd)))
+              k.FreeConsole()
+              return (True, hwnd, visible, 0)
+          base = getattr(sys, "_base_executable", sys.executable)   # the real interpreter, not the venv's launcher
+          controls = {}
+          for what, flags in (("DETACHED_PROCESS", subprocess.DETACHED_PROCESS), ("CREATE_NEW_CONSOLE", subprocess.CREATE_NEW_CONSOLE)):
+              c = subprocess.Popen([base, "-c", "import time; time.sleep(20)"], creationflags=flags)
+              time.sleep(1)
+              controls[what] = console(c.pid)
+              c.kill()
+          consoles = {what: (pid, *console(pid)) for what, pid in
+                      (("server", platform_ops.port_owner(st.port)), ("postgres", platform_ops.port_owner(pg_port)))}
+          print("server answers:", up, "| Postgres answers:", pg_up)
+          print("this home's tasks:", names)
+          for name, said in lines.items():
+              print(f"{name}: last start:", said[-1] if said else "(none)")
+          print("controls (has console, window, visible, error):", controls)
+          print("consoles (pid, has console, window, visible, error):", consoles)
+          probe_ok = not controls["DETACHED_PROCESS"][0] and controls["CREATE_NEW_CONSOLE"][0]
+          if not probe_ok:
+              print("the probe does not read the controls as expected: its console verdict is not trusted")
+          ok = (up and pg_up and len(names) == 2 and all(said and "through the Scheduled Task" in said[-1] for said in lines.values())
+                and probe_ok and not any(c[3] for c in consoles.values()))
+          sys.exit(0 if ok else 1)
+          '@
+          $py | & $env:VPY -
+          if ($LASTEXITCODE) { Write-Output "FAIL: not outlived, not through the Scheduled Task, or a visible console window"; exit 1 }
       - name: no path reaches 260 characters (Windows without long paths stops at 259; this runner has them on)
         # After the session, so the __pycache__ files a run writes are counted. The depth below each folder is what
         # install_plan.VENV_DEPTH stands for on a machine without long paths.
@@ -204,7 +275,7 @@ jobs:
         run: |
           function Sids($t) { (Get-Acl -LiteralPath $t).Access | ForEach-Object { "$($_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value) inherited=$($_.IsInherited)" } }
           function Assert-OwnerOnly($h) {
-            foreach ($t in @($h, "$h\pg-password", "$h\pg", "$h\pg\pg_hba.conf")) {
+            foreach ($t in @($h, "$h\pg-password", "$h\pg", "$h\pg\pg_hba.conf", "$h\run")) {
               $s = @(Sids $t); Write-Output "after  ${t}: $($s -join '; ')"
               if ($s -match '^(S-1-1-0|S-1-5-11|S-1-5-32-545) ') { Write-Output "FAIL: others can reach $t"; exit 1 }
             }
@@ -220,17 +291,17 @@ jobs:
           Assert-OwnerOnly $env:SLOPYMEM_HOME
           Write-Output "owner-only by SID: no S-1-1-0, S-1-5-11 or S-1-5-32-545, and nothing inherited, on both homes"
       - name: stop the store and its Postgres, start them, and a new session brings a save back
-        # The first session's end may take the server and the cluster with it (the MCP SDK's Windows client; measured
-        # later in the plan), so both are started here from this shell first: then `stop` and the clean pg_ctl stop
-        # are exercised for real, and must say so.
+        # Both outlived the first session (the step above); `stop` and the clean pg_ctl stop are exercised for
+        # real, and must say so; `start` starts both again through their Scheduled Tasks.
         run: |
-          & $env:VSM start proj
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $out = & $env:VSM stop proj; $out
           if ($LASTEXITCODE -or "$out" -ne "proj: stopped") { exit 1 }
           $out = & $env:VPY -c "from slopymemory import paths; from slopymemory.embedded_pg import EmbeddedPostgres as E; print('embedded Postgres stopped:', E(paths.embedded_pg_dir()).stop())"; $out
           if ($LASTEXITCODE -or "$out" -ne "embedded Postgres stopped: True") { exit 1 }
+          $env:CI_FAKE_API_KEY = "not-for-the-server"       # the session's own: it must not reach the request file
           & $env:VSM start proj
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $env:VPY -c "import sys; from slopymemory import platform_ops as p; from slopymemory.store import Store; e = p.environ(p.port_owner(Store.load('proj').port)); ok = 'AM_MCP_PORT=' in e and 'CI_FAKE_API_KEY' not in e; print('the server has its own settings and not the session key:', ok); sys.exit(not ok)"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $env:VPY scripts\e2e_stdio.py --project "$env:RUNNER_TEMP\proj" --retrieve-only
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -246,6 +317,46 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $env:VPY scripts\e2e_stdio.py --project "$env:RUNNER_TEMP\proj" --retrieve-only
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: the doctor finds the Scheduled Tasks healthy, and `slopymem start` makes deleted ones again under a running server
+        run: |
+          function Servers { @(& $env:VSM doctor | Select-String -Pattern '^(ok|WARN|FAIL) +servers').Line }
+          function Pids { & $env:VPY -c "from slopymemory import paths, platform_ops as p; from slopymemory.store import Store; print(p.port_owner(Store.load('proj').port), p.port_owner(int((paths.home() / 'pg-port').read_text())))" }
+          $s = Servers; Write-Output "healthy: $s"
+          if ("$s" -notmatch '^ok ') { Write-Output "FAIL: the doctor warns of healthy tasks"; exit 1 }
+          $before = Pids
+          $names = @(& $env:VPY -c "from slopymemory import paths, platform_ops as p; print('\n'.join(p.list_tasks(paths.home())))")
+          foreach ($n in $names) { schtasks.exe /Delete /TN $n /F }
+          $s = Servers; Write-Output "deleted: $s"
+          if ("$s" -notmatch '^WARN ' -or ([regex]::Matches("$s", 'is missing')).Count -ne 2) { Write-Output "FAIL: the doctor does not name both missing tasks"; exit 1 }
+          & $env:VSM start proj
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $s = Servers; Write-Output "made again: $s"
+          if ("$s" -notmatch '^ok ') { Write-Output "FAIL: start did not make the tasks again"; exit 1 }
+          $after = Pids; Write-Output "server and Postgres pids: $before, then $after"
+          if ("$before" -ne "$after") { Write-Output "FAIL: something was restarted"; exit 1 }
+          $left = @(Get-ChildItem -LiteralPath "$env:SLOPYMEM_HOME\run" -Filter "*.request.json*")
+          if ($left) { Write-Output "FAIL: a start request was left: $left"; exit 1 }
+      - name: uninstall's own step removes this home's Scheduled Tasks, and only these; our empty folder goes with the last
+        run: |
+          $py = @'
+          import sys
+          from slopymemory import paths, platform_ops, server
+          from slopymemory.embedded_pg import EmbeddedPostgres
+          from slopymemory.store import Store
+          server.stop(Store.load("proj")); EmbeddedPostgres(paths.embedded_pg_dir()).stop()
+          removed = platform_ops.remove_tasks(paths.home())
+          print("removed:", removed, "| left:", platform_ops.list_tasks(paths.home()))
+          other = platform_ops.list_tasks("C:\\slopy outside \u00d6")
+          print("the other home's, still there:", other)
+          ok = len(removed) == 2 and not platform_ops.list_tasks(paths.home()) and len(other) == 1
+          platform_ops.remove_tasks("C:\\slopy outside \u00d6")
+          sys.exit(0 if ok else 1)
+          '@
+          $py | & $env:VPY -
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $s = New-Object -ComObject Schedule.Service; $s.Connect()
+          $folders = @($s.GetFolder('\').GetFolders(0) | ForEach-Object { $_.Name }); Write-Output "Task Scheduler folders: $folders"
+          if ($folders -contains 'slopymemory') { Write-Output "FAIL: our empty folder was left"; exit 1 }
       - name: the password is in no log
         run: |
           & $env:VPY -c "import os, sys; from pathlib import Path; h = Path(os.environ['SLOPYMEM_HOME']); pw = (h / 'pg-password').read_text().strip().rsplit(':', 1)[1]; hits = [str(f) for f in h.rglob('*') if f.is_file() and f.name != 'pg-password' and (f.suffix in ('.log', '.jsonl') or f.name == 'log') and pw in f.read_text(errors='replace')]; print('files holding the password:', hits or 'none'); sys.exit(1 if hits else 0)"

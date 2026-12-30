@@ -49,7 +49,8 @@ class SystemPostgres:
         """Run one client tool; a failure carries the tool's OWN reason (its stderr) and the anchor,
         never `returned non-zero exit status N`."""
         try:
-            return subprocess.run([platform_ops.on_path(tool), *args], capture_output=True, text=True, check=True).stdout
+            return subprocess.run([platform_ops.on_path(tool), *args], capture_output=True, text=True, check=True,
+                                  **platform_ops.no_window_kwargs()).stdout
         except subprocess.CalledProcessError as e:
             raise InitRefused(f"{tool}: {(e.stderr or '').strip() or e} — see SETUP.md#postgres") from e
         except FileNotFoundError as e:

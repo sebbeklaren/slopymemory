@@ -138,7 +138,11 @@ def test_own_group_kwargs_on_linux_is_a_new_session():
 
 
 def test_windows_process_flags(windows):
-    assert platform_ops.detach_kwargs() == {"creationflags": 0x8 | 0x200 | 0x08000000 | BREAKAWAY}
+    """A detached child gets a console of its own with no window (CREATE_NO_WINDOW), not none at all
+    (DETACHED_PROCESS): a console program started by a process without a console gets a NEW, visible console window,
+    and the venv's python.exe starts the real interpreter as its child, as pg_ctl starts postgres.exe (CI measured
+    both with a console). Under CREATE_NO_WINDOW those children inherit the windowless console."""
+    assert platform_ops.detach_kwargs() == {"creationflags": 0x200 | 0x08000000 | BREAKAWAY}
     assert platform_ops.own_group_kwargs() == {"creationflags": 0x200}
 
 
@@ -155,7 +159,7 @@ def test_windows_detached_start_falls_back_without_breakaway_and_logs_it(tmp_pat
     seen = []
     with open(tmp_path / "log", "ab") as log:
         assert platform_ops.popen_detached(["x"], popen=_popen_refusing_breakaway(seen), stdout=log) == "process"
-    assert seen == [0x8 | 0x200 | 0x08000000 | BREAKAWAY, 0x8 | 0x200 | 0x08000000]
+    assert seen == [0x200 | 0x08000000 | BREAKAWAY, 0x200 | 0x08000000]
     assert "breakaway refused" in (tmp_path / "log").read_text()
 
 
@@ -163,6 +167,29 @@ def test_windows_detached_start_logs_that_it_broke_away(tmp_path, windows):
     with open(tmp_path / "log", "a") as log:
         platform_ops.popen_detached(["x"], popen=lambda args, **kw: "process", stdout=log)
     assert "broke away" in (tmp_path / "log").read_text()
+
+
+def test_an_appending_log_keeps_every_writer_s_lines(tmp_path):
+    """A child's log is appended to by others while it runs (the starting side says how the child was started). A
+    handle opened "ab" on Windows writes at its own file position, so an inherited one overwrote those lines (CI: the
+    store log lost its "through the Scheduled Task" line). `open_append` gives a handle every write of which goes to
+    the end."""
+    log, go = tmp_path / "s.log", tmp_path / "go"
+    code = ("import os, sys, time\n"
+            "sys.stdout.write('a\\n'); sys.stdout.flush()\n"
+            f"while not os.path.exists({str(go)!r}): time.sleep(0.02)\n"
+            "sys.stdout.write('c\\n'); sys.stdout.flush()\n")
+    with platform_ops.open_append(log) as out:
+        child = subprocess.Popen([sys.executable, "-c", code], stdout=out)
+    deadline = time.monotonic() + 30
+    while b"a" not in log.read_bytes():
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    with platform_ops.open_append(log) as other:
+        other.write(b"b\n")
+    go.write_text("")
+    assert child.wait(30) == 0
+    assert log.read_bytes().splitlines() == [b"a", b"b", b"c"]
 
 
 @linux_only
@@ -632,3 +659,32 @@ def test_short_path_names_the_same_folder_on_windows(tmp_path):
     s = platform_ops.short_path(d)
     assert s.exists() and os.path.samefile(s, d)
     assert platform_ops.short_path(tmp_path / "missing") == tmp_path / "missing"      # no 8.3 name to give: itself
+
+
+@pytest.mark.skipif(not platform_ops.IS_WINDOWS, reason="Windows' sharing rules")
+@pytest.mark.parametrize("holder", ["python ab", "GENERIC_WRITE share read+write", "FILE_APPEND_DATA share read+write"])
+def test_an_append_only_open_beside_another_writer_s_handle(tmp_path, holder):
+    """Measures which handle a running program may hold on its log while `open_append` opens it (CI: WinError 32
+    on Postgres's log). Not a gate on its own: `note_start` falls back to "ab" when this is refused."""
+    import _winapi
+    log = tmp_path / "log"
+    log.write_bytes(b"x\n")
+    if holder == "python ab":
+        held = open(log, "ab")
+        close = held.close
+    else:
+        access = 0x40000000 if holder.startswith("GENERIC_WRITE") else 0x0004
+        h = _winapi.CreateFile(str(log), access, 0x1 | 0x2, 0, 3, 0x80, 0)
+        close = lambda: _winapi.CloseHandle(h)
+    try:
+        with platform_ops.open_append(log) as f:
+            f.write(b"y\n")
+    finally:
+        close()
+    assert log.read_bytes() == b"x\ny\n"
+
+
+@pytest.fixture(autouse=True)
+def _windows_flag_names(monkeypatch):
+    """The Windows branches run here with IS_WINDOWS patched: Linux's subprocess lacks the flag they name."""
+    monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)

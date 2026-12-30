@@ -615,3 +615,43 @@ def test_servers_check_words_a_failed_port_lookup_for_its_system(tmp_home, monke
     monkeypatch.setattr(checks.srv, "pid_on_port", boom)
     f = checks.by_id("servers").run()
     assert f.ok is False and f.detail == expected
+
+
+def test_servers_check_warns_of_a_missing_or_broken_scheduled_task_with_the_fix(tmp_home, monkeypatch):
+    """Windows: a store's server (and the embedded Postgres) is started by a Scheduled Task; a missing or broken one
+    (platform_ops.task_problem; always None on Linux) is a WARN that names `slopymem start <store>`, which recreates
+    it. The check still passes: the next start falls back to a direct start and says so in the log."""
+    Store(name="a", dialect="coding", port=8780, database="a_db", postgres="embedded").save()
+    Store(name="b", dialect="coding", port=8781, database="b_db", postgres="system").save()
+    monkeypatch.setattr(checks.srv, "probe", lambda port: True)
+    monkeypatch.setattr(checks.srv, "pid_on_port", lambda port: 10)
+    problems = {"store-a": "the Scheduled Task \\slopymemory\\x-store-a is missing (ERROR: not found)",
+                "postgres": "the Scheduled Task \\slopymemory\\x-postgres runs C:\\old\\pythonw.exe, not C:\\new\\pythonw.exe"}
+    asked = []
+    monkeypatch.setattr(platform_ops, "task_problem", lambda home, purpose: (
+        asked.append((home, purpose)), platform_ops.TaskProblem(problems[purpose], True) if purpose in problems else None)[1])
+    f = checks.by_id("servers").run()
+    assert f.ok and f.warn
+    assert "x-store-a is missing" in f.detail and "`slopymem start a` recreates it" in f.detail
+    assert "x-postgres runs C:\\old" in f.detail and "b:" in f.detail and "store-b" not in f.detail
+    assert {p for _, p in asked} == {"store-a", "store-b", "postgres"} and all(h == tmp_home for h, _ in asked)
+    monkeypatch.setattr(platform_ops, "task_problem", lambda home, purpose: None)
+    f = checks.by_id("servers").run()
+    assert f.ok and not f.warn
+
+
+def test_servers_check_gives_no_start_command_for_a_task_that_start_cannot_mend(tmp_home, monkeypatch):
+    Store(name="a", dialect="coding", port=8780, database="a_db", postgres="system").save()
+    monkeypatch.setattr(checks.srv, "probe", lambda port: True)
+    monkeypatch.setattr(checks.srv, "pid_on_port", lambda port: 10)
+    monkeypatch.setattr(platform_ops, "task_problem",
+                        lambda home, purpose: platform_ops.TaskProblem("the Task Scheduler service is stopped", False))
+    f = checks.by_id("servers").run()
+    assert f.ok and f.warn and "service is stopped" in f.detail and "recreates" not in f.detail
+
+
+def test_servers_check_names_a_start_request_left_on_disk(tmp_home, monkeypatch):
+    left = tmp_home / "run" / "store-a.request.json"
+    monkeypatch.setattr(platform_ops, "leftover_requests", lambda home: [left])
+    f = checks.by_id("servers").run()
+    assert f.ok and f.warn and str(left) in f.detail and "delete" in f.detail

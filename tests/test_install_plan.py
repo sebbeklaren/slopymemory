@@ -1,5 +1,6 @@
 """`install.sh --plan --json`: everything an install would do, reported before it does anything — so a harness can
 show a consent screen built only from what the installer itself says."""
+import ast
 import json
 import os
 import subprocess
@@ -222,6 +223,20 @@ def test_the_hub_cache_fallback_honours_xdg_cache_home(tmp_path, monkeypatch):
     assert install_steps.hub_cache_from_env() == tmp_path / "xdg" / "huggingface" / "hub"
 
 
+@pytest.mark.parametrize("names", [("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_HOME", "XDG_CACHE_HOME"),
+                                   ("HUGGINGFACE_HUB_CACHE", "HF_HOME", "XDG_CACHE_HOME"), ("HF_HOME", "XDG_CACHE_HOME"),
+                                   ("XDG_CACHE_HOME",)])
+def test_the_hub_cache_fallback_finds_the_folder_huggingface_hub_uses(tmp_path, monkeypatch, names):
+    """The first name set wins, as in huggingface_hub itself, which is asked in a fresh process."""
+    for v in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_HOME", "XDG_CACHE_HOME"):
+        monkeypatch.delenv(v, raising=False)
+    for v in names:
+        monkeypatch.setenv(v, str(tmp_path / v))
+    said = subprocess.run([sys.executable, "-c", "from huggingface_hub.constants import HF_HUB_CACHE; print(ascii(HF_HUB_CACHE))"],
+                          capture_output=True, text=True, check=True).stdout
+    assert install_steps.hub_cache_from_env() == Path(ast.literal_eval(said))
+
+
 def test_a_failure_while_planning_is_reported_as_json_not_a_traceback(tmp_path, monkeypatch, capsys):
     def boom(*a, **k):
         raise PermissionError("RULES.md: permission denied")
@@ -380,10 +395,23 @@ def test_plan_on_windows_blocks_an_arm_machine(tmp_path, quiet, as_windows, monk
     assert "ARM64" in b and "x64" in b
 
 
+def test_plan_on_windows_names_the_scheduled_tasks_among_the_writes(tmp_path, quiet, as_windows):
+    """The store servers and the embedded Postgres are started by per-user Scheduled Tasks there (no admin, only
+    while the user is logged on); the plan says so, by the tasks' names."""
+    p = _plan(tmp_path, [])
+    home = tmp_path / "home"
+    names = platform_ops.task_name(home, "store-<name>") + ", " + platform_ops.task_name(home, "postgres")
+    assert f"Task Scheduler: {names}" in p["writes"]
+    t = p["scheduled_tasks"]
+    assert t["names"] == [platform_ops.task_name(home, "store-<name>"), platform_ops.task_name(home, "postgres")]
+    assert "logged on" in t["note"] and "admin" in t["note"] and "uninstall" in t["note"]
+
+
 def test_plan_on_linux_has_no_windows_keys(tmp_path, quiet, as_linux):
     p = _plan(tmp_path, [])
-    assert "long_paths" not in p and "reason" not in p["update_check"]
+    assert "long_paths" not in p and "reason" not in p["update_check"] and "scheduled_tasks" not in p
     assert str(tmp_path / "home" / "src") not in p["writes"]
+    assert not any("Task Scheduler" in w for w in p["writes"])
 
 
 @pytest.mark.skipif(not WINDOWS, reason="asks a real Windows uv where its folders are")

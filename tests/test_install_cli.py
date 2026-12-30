@@ -156,6 +156,15 @@ def test_install_model_fails_loud_through_the_real_download_when_the_loader_stil
 
 # --- register --detected -------------------------------------------------------------------------------------------
 
+@pytest.fixture(autouse=True)
+def _no_scheduled_tasks(monkeypatch):
+    """No test here asks the real Task Scheduler: on Windows `uninstall` lists and removes this home's tasks, and these
+    tests fake `subprocess.run` (THE module's, through harnesses.subprocess) with fakes that answer None. The tests of
+    the tasks put their own fakes in."""
+    monkeypatch.setattr(platform_ops, "list_tasks", lambda home: [])
+    monkeypatch.setattr(platform_ops, "remove_tasks", lambda home, purposes=(): [])
+
+
 def _fake_harnesses(tmp_path, monkeypatch, ran):
     def runner(cmd, **kw): ran.append(list(cmd))
     monkeypatch.setattr(harnesses.subprocess, "run", runner)
@@ -744,3 +753,63 @@ def test_link_command_words_the_stale_question_as_a_replacement(tmp_home, tmp_pa
     code, out = run(["link-command"], stdin="n\n")
     assert f"replace the slopymem link in {b} (it points to {old}) with one to {target}?" in out
     assert cl.points_to(cl.link(b)) == old
+
+
+def test_uninstall_lists_and_removes_this_home_s_scheduled_tasks_after_the_servers_stop(tmp_home, tmp_path,
+                                                                                        monkeypatch, fake_pg):
+    """Windows: the tasks that start this home's servers and Postgres (platform_ops.list_tasks / remove_tasks, which
+    are this home's only, and nothing on Linux) are named in the list and removed once nothing they started runs."""
+    _installed_home(tmp_home, tmp_path, monkeypatch, fake_pg)
+    _fake_harnesses(tmp_path, monkeypatch, [])
+    names = ["\\slopymemory\\abcd1234-store-one", "\\slopymemory\\abcd1234-postgres"]
+    order = []
+    monkeypatch.setattr(platform_ops, "list_tasks", lambda home: names if home == tmp_home else [])
+    monkeypatch.setattr(platform_ops, "remove_tasks", lambda home, purposes=(): (order.append("tasks"), names)[1])
+    monkeypatch.setattr(fake_pg, "stop", lambda: (order.append("pg"), True)[1])
+    (tmp_home / "run").mkdir(); (tmp_home / "run" / "store-one.result.json").write_text("{}")   # the starts' results
+    code, out = run(["uninstall"], stdin="y\ny\n")
+    assert not (tmp_home / "run").exists()
+    head = out[:out.index("remove these?")]
+    assert code == 0 and f"the Scheduled Tasks {', '.join(names)}" in head
+    assert order == ["pg", "tasks"] and f"removed the Scheduled Task {names[1]}" in out
+    assert out.index(f"removed the Scheduled Task {names[0]}") < out.index(f"removed {tmp_home / 'venv'}")
+
+
+def test_uninstall_says_when_a_scheduled_task_could_not_be_removed_and_goes_on(tmp_home, tmp_path, monkeypatch, fake_pg):
+    _installed_home(tmp_home, tmp_path, monkeypatch, fake_pg)
+    _fake_harnesses(tmp_path, monkeypatch, [])
+    monkeypatch.setattr(platform_ops, "list_tasks", lambda home: ["\\slopymemory\\abcd1234-store-one"])
+
+    def refuse(home, purposes=()):
+        raise OSError("Scheduled Task not deleted: \\slopymemory\\abcd1234-store-one: ERROR: Access is denied.")
+
+    monkeypatch.setattr(platform_ops, "remove_tasks", refuse)
+    code, out = run(["uninstall"], stdin="y\ny\n")
+    assert code == 1 and "Access is denied." in out and not (tmp_home / "venv").exists()
+
+
+def test_uninstall_sweeps_start_requests_first_and_tells_the_task_names_when_they_cannot_be_listed(
+        tmp_home, tmp_path, monkeypatch, fake_pg):
+    """A left request holds environment values: it goes even when the uninstall ends early because Postgres did not
+    stop. Tasks that cannot be listed are named from the stores."""
+    _installed_home(tmp_home, tmp_path, monkeypatch, fake_pg)
+    _fake_harnesses(tmp_path, monkeypatch, [])
+    swept, purposes = [], []
+    monkeypatch.setattr(platform_ops, "sweep_requests", lambda home: swept.append(home))
+
+    def unreadable(home):
+        raise OSError("The task image is corrupt.")
+    monkeypatch.setattr(platform_ops, "list_tasks", unreadable)
+    monkeypatch.setattr(platform_ops, "remove_tasks", lambda home, p=(): (purposes.extend(p), [])[1])
+    real_stop = fake_pg.stop
+
+    def stuck():
+        raise RuntimeError("still running")
+    monkeypatch.setattr(fake_pg, "stop", stuck)
+    code, out = run(["uninstall"], stdin="y\ny\n")
+    assert code == 1 and swept == [tmp_home] and not purposes
+    monkeypatch.setattr(fake_pg, "stop", real_stop)
+    code, out = run(["uninstall"], stdin="y\ny\n")
+    stores = [f"store-{p.name}" for p in sorted((tmp_home / "stores").iterdir())]
+    assert stores and purposes == [*stores, "postgres"]
+    assert all(platform_ops.task_name(tmp_home, p) in out for p in purposes)

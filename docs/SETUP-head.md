@@ -88,8 +88,27 @@ hook. `slopymem doctor` warns; update with `claude update`.
   `%USERPROFILE%\.slopymemory\src`, and it may report files in `venv` that it could not remove, since it runs from
   there. Delete `src` and `venv` by hand afterwards. Do not delete the whole folder unless you also want your memories
   gone: without `--data` the stores, `pg`, `pg-password` and `pg-port` are kept, as on Linux.
-- **Servers that outlive the session.** The store server and the embedded Postgres may be ended with the session that
-  started them. They start again at the next one; Postgres recovers, and committed saves are kept.
+
+**Servers that outlive the session.** On Windows a store's server and the embedded Postgres are started by per-user
+Scheduled Tasks, so they keep running when the session that started them ends. They are in the Task Scheduler folder
+`\slopymemory\`, one per store and one for Postgres, named after a tag of the home's path. They run as you, only while
+you are logged on, with no password kept, no admin rights and no console window. Each is made (or updated) when its
+server starts. `slopymem doctor` warns when one is missing or broken, and `slopymem start <store>` makes it again (the
+store's and Postgres's), also while they run, without restarting them. `slopymem remove <store>` removes that store's
+task, uninstall all of them. If a task cannot be used, the server is started directly and the log says why: a store's in
+`logs\<store>.log`, Postgres's in `pg\log`, both in the home. It may then end with the session, and starts again at the
+next one (Postgres recovers; committed saves are kept). The usual cause is a login over SSH alone: such a task runs only
+while you are logged on at the desktop.
+
+On Windows a server gets only part of your environment, because its task is handed it in a file (yours alone, deleted as
+soon as it is read); a direct start passes the same part. It is the system's variables, proxy and certificate settings, and those of slopymemory (`AM_`,
+`SLOPYMEM_`), Postgres (`PG`), Python, the model cache (`HF_`) and the numeric libraries. API keys stay
+out, also when such a name holds TOKEN, KEY, SECRET, PASSWORD or PASSPHRASE (libpq's `PGPASSWORD` and `PGSSLKEY` are passed).
+To pass on more, name them in `SLOPYMEM_SERVER_ENV`, separated by commas, or set them in the store's `store.toml`
+under `[env]`.
+
+A home you moved or deleted by hand leaves its tasks behind. They do nothing, since nothing runs them; delete them in the
+Task Scheduler, or with `schtasks /Delete /TN "\slopymemory\<name>" /F`.
 
 **Stopping.** On Windows a store is stopped at once; a save in progress is finished on the next start.
 
