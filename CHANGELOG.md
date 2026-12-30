@@ -27,8 +27,8 @@ Restart your stores: `slopymem stop <name>` then `slopymem start <name>` (an aut
   `slopymem doctor` warns when one is missing or broken (`slopymem start <store>` makes it again, without restarting
   a running server), and `slopymem remove <store>` and uninstall remove them. If a task cannot be used, the store's log
   (for Postgres: `pg\log`) says so and the server is started directly.
-- On Windows, a server started by its task gets the system's variables and the ones it reads, not your whole
-  environment: API keys stay out. `SLOPYMEM_SERVER_ENV` names more to pass on.
+- On Windows, a server gets the system's variables and the ones it reads, not your whole environment: API keys stay
+  out. `SLOPYMEM_SERVER_ENV` (names separated by commas) passes more on.
 - Linux too: a few Postgres and doctor messages say more (the reason a started Postgres does not answer; 'exited with
   code N'; the doctor's postgres fix text; a harness command that cannot start is reported instead of crashing).
 

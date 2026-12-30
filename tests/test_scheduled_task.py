@@ -597,7 +597,7 @@ def _request_env(tmp_path, monkeypatch, start):
 
 def test_the_request_holds_only_what_the_server_reads_not_the_session_s_keys(tmp_path, windows, monkeypatch):
     env = {"Path": "p", "SYSTEMROOT": "r", "USERPROFILE": "u", "HF_HOME": "h", "HTTPS_PROXY": "x", "AM_DEFAULT_K": "5",
-           "SLOPYMEM_HOME": "s", "PGPASSWORD": "needed by libpq", "OMP_NUM_THREADS": "4", "MINE": "from store.toml",
+           "SLOPYMEM_HOME": "s", "PGPASSWORD": "needed by libpq", "OMP_NUM_THREADS": "4", "NUMBA_CACHE_DIR": "n", "MINE": "from store.toml",
            "ANTHROPIC_API_KEY": "k", "GITHUB_TOKEN": "k", "HF_TOKEN": "k", "AWS_SECRET_ACCESS_KEY": "k", "EXTRA": "asked for"}
     monkeypatch.setenv("SLOPYMEM_SERVER_ENV", "EXTRA, NOT_SET")
     got = _request_env(tmp_path, monkeypatch, lambda: _start(tmp_path, env=env, keep_env=("MINE",)))
@@ -612,11 +612,32 @@ def test_postgres_s_request_holds_the_system_s_variables_alone(tmp_path, windows
     assert "PATH" in {k.upper() for k in got} and not {"ANTHROPIC_API_KEY", "PGPASSWORD", "AM_DEFAULT_K"} & set(got)
 
 
-def test_a_direct_start_keeps_the_whole_environment(tmp_path, windows, monkeypatch):
+def test_a_direct_start_on_windows_passes_the_same_environment_as_the_task_start(tmp_path, windows, monkeypatch):
+    """A variable must not work in one start and not in the other."""
+    env = {"PATH": "p", "AM_DEFAULT_K": "5", "MINE": "from store.toml", "ANTHROPIC_API_KEY": "k"}
+    through_task = _request_env(tmp_path, monkeypatch, lambda: _start(tmp_path, env=env, keep_env=("MINE",)))
     monkeypatch.setattr(platform_ops.subprocess, "run", FakeSchtasks(create_rc=1))
     seen = []
-    _start(tmp_path, env={"ANY": "1"}, popen=_popen_recording(seen))
-    assert seen[0][1]["env"] == {"ANY": "1"}                         # nothing goes to disk there
+    _start(tmp_path, env=env, keep_env=("MINE",), popen=_popen_recording(seen))
+    assert seen[0][1]["env"] == through_task == {k: v for k, v in env.items() if k != "ANTHROPIC_API_KEY"}
+
+
+def test_postgres_s_direct_start_on_windows_passes_the_same_environment_as_the_task_start(tmp_path, windows, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    start = lambda: platform_ops.run_outside_session(tmp_path / "home", "postgres", ["pg_ctl"], timeout=5,
+                                                     note_log=tmp_path / "pg.log")
+    through_task = _request_env(tmp_path, monkeypatch, start)
+    fake, seen = FakeSchtasks(create_rc=1), []
+
+    def run(args, **kw):
+        if args[0].lower().endswith("schtasks.exe"):
+            return fake(args, **kw)
+        seen.append(kw.get("env"))
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(platform_ops.subprocess, "run", run)
+    start()
+    assert seen == [through_task] and "ANTHROPIC_API_KEY" not in through_task
 
 
 def test_a_request_the_starter_took_is_waited_for_and_the_program_is_not_started_twice(tmp_path, windows, monkeypatch):

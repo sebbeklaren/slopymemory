@@ -177,19 +177,19 @@ TASK_RETRY_S = 600.0          # a task that never started is not waited for agai
 STALE_REQUEST_S = 120.0       # a request this old belongs to no start still under way
 _task_start_failed: dict[str, tuple[float, str]] = {}          # home: when its task did not start, and what was said
 
-# What of the session's environment a program started through the task is given. The request is a file, so it names
-# what the programs read instead of holding every key and token the session has. The direct start (Linux, and the
-# fallback) writes nothing to disk and passes the environment whole.
+# What of the session's environment a program started on Windows is given. The task's request is a file, so it names
+# what the programs read instead of holding every key and token the session has; the direct start it falls back to
+# passes the same, so no variable works in one start and not in the other. Linux passes the environment whole.
 _SYSTEM_ENV = frozenset("""PATH PATHEXT SYSTEMROOT SYSTEMDRIVE WINDIR COMSPEC OS TEMP TMP USERPROFILE USERNAME USERDOMAIN
     COMPUTERNAME HOMEDRIVE HOMEPATH HOME APPDATA LOCALAPPDATA PROGRAMDATA ALLUSERSPROFILE PUBLIC PROGRAMFILES
     PROGRAMFILES(X86) PROGRAMW6432 COMMONPROGRAMFILES COMMONPROGRAMFILES(X86) COMMONPROGRAMW6432 NUMBER_OF_PROCESSORS
-    PROCESSOR_ARCHITECTURE PROCESSOR_IDENTIFIER PROCESSOR_LEVEL PROCESSOR_REVISION TZ LANG""".split())
+    PROCESSOR_ARCHITECTURE PROCESSOR_ARCHITEW6432 PROCESSOR_IDENTIFIER PROCESSOR_LEVEL PROCESSOR_REVISION TZ LANG""".split())
 # The server: its own settings, libpq's (a system Postgres), the model cache's and the network's to reach it, and the
 # numeric libraries' thread counts.
 _SERVER_ENV = frozenset("""DATABASE_URL XDG_CACHE_HOME HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY SSL_CERT_FILE SSL_CERT_DIR
     REQUESTS_CA_BUNDLE CURL_CA_BUNDLE""".split())
 _SERVER_ENV_PREFIXES = ("AM_", "SLOPYMEM_", "PG", "PYTHON", "HF_", "TRANSFORMERS_", "TOKENIZERS_", "TORCH_", "OMP_", "MKL_",
-                        "KMP_", "OPENBLAS_", "NUMEXPR_", "CUDA_")
+                        "KMP_", "OPENBLAS_", "NUMEXPR_", "NUMBA_", "CUDA_")
 _NEVER_ENV = frozenset({"HF_TOKEN"})          # the model is public
 SERVER_ENV_VAR = "SLOPYMEM_SERVER_ENV"        # more names to pass on, separated by commas
 
@@ -378,8 +378,8 @@ def sweep_requests(home: Path, purpose: str | None = None) -> None:
             _unlink_quietly(f)
 
 
-def _task_env(env: dict[str, str], server: bool, keep: Iterable[str] = ()) -> dict[str, str]:
-    """The part of `env` that goes into a request: the system's variables; for a server also what it reads, the names
+def _windows_env(env: dict[str, str], server: bool, keep: Iterable[str] = ()) -> dict[str, str]:
+    """The part of `env` a program started on Windows gets, by either start: the system's variables; for a server also what it reads, the names
     in `keep` and those the user names in SLOPYMEM_SERVER_ENV. Windows names ignore case."""
     names = _SYSTEM_ENV
     if server:
@@ -479,13 +479,13 @@ def popen_outside_session(home: Path, purpose: str, args: list[str], *, env: dic
                           ready_port: int | None, wait_s: float, popen=None, keep_env: Iterable[str] = ()):
     """Start a program that must outlive the session (a store server), its output appended to `log`; returns a Popen
     or, on Windows, a `TaskStarted`. Linux: `popen_detached`. Windows: through the Scheduled Task (see above); when
-    that cannot be used, `popen_detached` with a line in `log` saying why. Through the task the program gets the part of
-    `env` a server reads (`_task_env`) and every variable named in `keep_env`."""
+    that cannot be used, `popen_detached` with a line in `log` saying why. On Windows, by either start, the program gets the
+    part of `env` a server reads (`_windows_env`) and every variable named in `keep_env`."""
     log = Path(log)
     if IS_WINDOWS:
-        name = task_name(home, purpose)
+        name, env = task_name(home, purpose), _windows_env(env, True, keep_env)
         try:
-            started = _start_through_task(home, purpose, args, env=_task_env(env, True, keep_env), cwd=cwd, stdout=log, stderr=None,
+            started = _start_through_task(home, purpose, args, env=env, cwd=cwd, stdout=log, stderr=None,
                                           ready_port=ready_port, wait_s=wait_s)
             _note(log, f"through the Scheduled Task {name} (pid {started.pid})")
             return started
@@ -502,7 +502,9 @@ def run_outside_session(home: Path, purpose: str, args: list[str], *, timeout: f
     stdout, stderr). Its output goes to files, never pipes (the postmaster inherits them). Linux: a plain run.
     Windows: through the Scheduled Task, falling back to a plain run with a line in `note_log` saying why.
     subprocess.TimeoutExpired past `timeout`."""
+    env = None                                      # Linux: ours, whole
     if IS_WINDOWS:
+        env = _windows_env(dict(os.environ), False)
         result, name = task_paths(home, purpose)["result"], task_name(home, purpose)
         run = result.parent
         _unlink_quietly(*run.glob(f"{purpose}*.out"), *run.glob(f"{purpose}*.err"))
@@ -510,7 +512,7 @@ def run_outside_session(home: Path, purpose: str, args: list[str], *, timeout: f
         out_file, err_file = run / f"{purpose}.{token}.out", run / f"{purpose}.{token}.err"
         started = None
         try:
-            started = _start_through_task(home, purpose, args, env=_task_env(dict(os.environ), False), cwd=None,
+            started = _start_through_task(home, purpose, args, env=env, cwd=None,
                                           stdout=out_file, stderr=err_file, ready_port=None, wait_s=timeout)
             _note(note_log, f"through the Scheduled Task {name} (pid {started.pid})")
         except (OSError, subprocess.SubprocessError) as e:
@@ -530,7 +532,7 @@ def run_outside_session(home: Path, purpose: str, args: list[str], *, timeout: f
             finally:
                 _unlink_quietly(out_file, err_file, result)
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-        done = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=out, stderr=err, timeout=timeout,
+        done = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=out, stderr=err, timeout=timeout, env=env,
                               **no_window_kwargs())
         out.seek(0)
         err.seek(0)
