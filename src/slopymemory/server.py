@@ -271,12 +271,12 @@ def _state_folder(pid: int) -> Path | None:
     return path.parent.resolve()
 
 
-def _owns(pid: int, store: Store) -> bool:
+def _owns(pid: int, store: Store, command: str | None = None, env: str | None = None) -> bool:
     """Is the process on the store's port the store's server? Its command names the server module, or its
     environment carries the port this store gave it (every server spawned here does; so do the test fakes). Not when
-    it serves another state folder: two homes can give their stores the same port."""
-    if not (SERVER_MODULE in platform_ops.cmdline(pid)
-            or f"AM_MCP_PORT={store.port} " in platform_ops.environ(pid)):
+    it serves another state folder: two homes can give their stores the same port. `command` and `env`: already read."""
+    if not (SERVER_MODULE in (platform_ops.cmdline(pid) if command is None else command)
+            or f"AM_MCP_PORT={store.port} " in (platform_ops.environ(pid) if env is None else env)):
         return False
     folder = _state_folder(pid)
     return folder is None or folder == store.server_lock().parent.resolve()
@@ -317,10 +317,11 @@ def port_holder(store: Store) -> tuple[int | None, bool | None]:
         return None, None
     if pid is None:
         return None, None
-    command = platform_ops.cmdline(pid)             # empty: it has just ended
-    if not command.strip() or command.startswith("(unreadable") or platform_ops.environ(pid).startswith("(unreadable"):
+    # Read once each: it can end between two looks, and would then be called another's.
+    command, env = platform_ops.cmdline(pid), platform_ops.environ(pid)
+    if any(not said.strip() or said.startswith("(unreadable") for said in (command, env)):      # empty: it has just ended
         return pid, None
-    return pid, _owns(pid, store)
+    return pid, _owns(pid, store, command, env)
 
 
 def _has_ended(store: Store, pid: int) -> bool:

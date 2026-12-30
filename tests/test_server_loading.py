@@ -471,6 +471,18 @@ def test_an_answer_whose_process_cannot_be_told_is_taken_for_ours_and_said(st, o
     assert not st.starts and len(said) == 1 and str(st.port) in said[0]
 
 
+def test_a_server_that_ends_while_it_is_looked_at_is_not_called_anothers(st, monkeypatch):
+    seen = []
+    monkeypatch.setattr(server, "pid_on_port", lambda port: 4242)
+
+    def once(what, value):
+        return lambda pid: value if not (what in seen or seen.append(what)) else "(unreadable: it has ended)"
+    monkeypatch.setattr(platform_ops, "cmdline", once("command", f"python -m {server.SERVER_MODULE} "))
+    monkeypatch.setattr(platform_ops, "environ", once("environment", f"AM_MCP_PORT={st.port} "))
+    monkeypatch.setattr(platform_ops, "env_vars", lambda pid: None)
+    assert server.port_holder(st) == (4242, True)
+
+
 def test_the_doctor_names_another_homes_server_on_the_port(st, other_home):
     from slopymemory import checks
     pid = _others_answers(st, other_home)

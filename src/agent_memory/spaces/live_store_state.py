@@ -6,6 +6,7 @@ lives in the stateless spaces primitives (save_memory, retrieve_memories, coordi
 import json
 import logging
 import os
+import re
 import uuid
 from pathlib import Path
 
@@ -77,6 +78,7 @@ class LiveStore:
                                     # DB keeps memories+edges across restart, only interrupted-session linking is lost
         self._epi = cs.fixed_origin_episodic()
         self._unsettled = False                    # a buffer file whose saves the database may already have: `settle`
+        self._wal_size = None                      # not None: a cut-off write is still in the buffer file, after this many bytes
         self.say = log.warning                     # where `settle` tells what it found and did (the server: its log)
         self.facet_projectors = {}                 # multi-space retrieval: {space: projector}; empty = feature OFF.
         self._facet_projectors_loaded = False      # load-once latch (warmup OR first retrieve)
@@ -126,10 +128,7 @@ class LiveStore:
         if wal.exists():                                        # recover
             self._unsettled = True
             seen, repeated = set(), 0
-            for ln in wal.read_text(encoding="utf-8").split("\n"):     # not splitlines: a text may hold U+2028 or U+0085
-                if not ln.strip():
-                    continue
-                r = json.loads(ln)
+            for r in self._wal_read(wal):
                 if r["memory_id"] in seen:                 # two servers at once (0.7.1 and older) drained one held save twice
                     repeated += 1
                     continue
@@ -157,17 +156,74 @@ class LiveStore:
         fit time (after the target's row is replayed in)."""
         path = Path(settings.m3_buffer_path)
         os.makedirs(path.parent, exist_ok=True)
-        with open(path, "a", encoding="utf-8", newline="\n") as f:
-            f.write(json.dumps({"memory_id": mid, "text": text, "session_key": session_key,
-                                "scope": scope, "now": now.isoformat(), "thread": thread,
-                                "facets": facets, "save_concepts": save_concepts,
-                                "supersedes": supersedes, "files": files},
-                               ensure_ascii=False) + "\n")
-            f.flush()
-            os.fsync(f.fileno())
+        self._wal_cut_back(path)                     # raises while it cannot: nothing is written behind a cut-off line
+        size = path.stat().st_size if path.exists() else 0
+        line = json.dumps({"memory_id": mid, "text": text, "session_key": session_key,
+                           "scope": scope, "now": now.isoformat(), "thread": thread,
+                           "facets": facets, "save_concepts": save_concepts,
+                           "supersedes": supersedes, "files": files},
+                          ensure_ascii=False) + "\n"
+        try:
+            with open(path, "ab") as f:
+                f.write(line.encode("utf-8"))
+                f.flush()
+                os.fsync(f.fileno())
+        except BaseException:
+            self._wal_size = size
+            try:
+                self._wal_cut_back(path)
+            except OSError as e:
+                self.say(f"{path}: a write failed and what it left cannot be taken back yet ({e}); nothing is added to the "
+                         "file until it can, new saves wait in held/")
+            raise
+
+    def _wal_cut_back(self, path: Path) -> None:
+        """Take a failed write back out of the buffer file."""
+        if self._wal_size is not None:
+            if path.exists():
+                os.truncate(path, self._wal_size)
+            self._wal_size = None
+
+    def _wal_read(self, wal: Path) -> list[dict]:
+        """The records of the buffer file. A save is confirmed, and its file in held/ deleted, only once its whole line with
+        the line end is on disk. So a line cut off in the writing was never confirmed: it is left out and said. It is the
+        last one, or (0.7.1 and older) the next save stands behind it on the same line, and that one is read. Any other line
+        that is not a record raises. The file is made to end with a whole line."""
+        data = wal.read_bytes()
+        *lines, last = data.split(b"\n")              # not splitlines: a text may hold U+2028 or U+0085
+        records, cut = [], []
+        for line in filter(bytes.strip, lines):
+            try:
+                records.append(json.loads(line))
+            except ValueError:
+                # Inside a text every quote is escaped, so this can only be where a record begins
+                for start in (m.start() for m in re.finditer(rb'\{"memory_id": "', line) if m.start()):
+                    try:
+                        records.append(json.loads(line[start:]))
+                    except ValueError:
+                        continue
+                    cut.append(line[:start])
+                    break
+                else:
+                    raise
+        if last.strip():
+            try:
+                records.append(json.loads(last))
+                with open(wal, "ab") as f:
+                    f.write(b"\n"); f.flush(); os.fsync(f.fileno())
+            except ValueError:
+                cut.append(last)
+                os.truncate(wal, len(data) - len(last))
+        for piece in cut:
+            mid = re.match(rb'\{"memory_id": "([\w-]+)"', piece)
+            where = ("whether it waits in held/ cannot be told" if mid is None else
+                     "it is still in held/" if any((wal.parent / "held").glob(f"*-{mid[1].decode()}.json")) else "it is not in held/")
+            self.say(f"{wal}: a line cut off while it was written is left out; its save was never confirmed from here, {where}")
+        return records
 
     def _wal_clear(self) -> None:
         Path(settings.m3_buffer_path).unlink(missing_ok=True)
+        self._wal_size = None
 
     def _place(self, conn, mid, text, session_key, scope, now, thread=None, facets=None,
                save_concepts=None, files=None):
@@ -362,10 +418,11 @@ class LiveStore:
             # the same record again (a held copy of a save the buffer already has): buffered once, never twice
             return self._buffered({})
         if not self.warm:                                       # bootstrap buffering
-            self._buffer.append((mid, text, session_key, scope, now, thread, facets, save_concepts,
-                                 supersedes, files))
+            # The file first: what is in the buffer counts as on disk, and its copy in held/ is deleted.
             self._wal_append(mid, text, session_key, scope, now, thread, facets, save_concepts,
                              supersedes, files)
+            self._buffer.append((mid, text, session_key, scope, now, thread, facets, save_concepts,
+                                 supersedes, files))
             if len(self._buffer) >= self.bootstrap_n:
                 try:
                     results = self._fit_and_place(conn)         # writes buffered supersession links post-replay

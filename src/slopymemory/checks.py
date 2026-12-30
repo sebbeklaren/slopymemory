@@ -578,7 +578,11 @@ CHECKS: list[Check] = [
           "errors, and the database state the server last recorded",
           "ls ~/.slopymemory/stores/*/held ~/.slopymemory/stores/*/held-failed",
           "start Postgres (SETUP.md#postgres); held saves are written on the next tool call. A record in held-failed/ "
-          "is kept with its error: fix the cause, then move the file back into held/", _held),
+          "is kept with its error: fix the cause, then move the file back into held/. When a reply or the server's log says "
+          "that a *file* of the store cannot be read or written, the database is not the cause: look for a full disk, the rights on "
+          "the store's folder, or a program that keeps the file open (Windows: a virus scanner or a backup). Nothing is lost "
+          "meanwhile: a save stays in held/ until it is on disk elsewhere, and every call tries again. A server that cannot "
+          "read its files at the start ends; start it again afterwards", _held),
     Check("placed-twice", "some memories weigh more in a search than they should",
           "per store whose database answers: memories placed more than once in the semantic space, which a server ended during its "
           "first fit could leave before 0.7.2 (a WARN with the count)",

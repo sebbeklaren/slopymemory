@@ -342,6 +342,17 @@ def test_a_projector_beside_an_empty_database_ends_the_start_with_the_reason(db_
     assert json.loads((w.state / "db-status.json").read_text())["state"] == "refused"
 
 
+def test_a_file_that_cannot_be_read_at_the_start_ends_it_with_one_plain_line(world):
+    """On every system: a folder stands where the projector should be."""
+    (world.state / "projector.pkl").mkdir(parents=True)
+    p = world.start()
+    assert p.wait(60) == 1, p.text()
+    last = p.text().splitlines()[-1]
+    assert "Traceback" not in p.text() and "projector.pkl" in last and "SETUP.md#held" in last
+    status = json.loads((world.state / "db-status.json").read_text())
+    assert status["state"] == "failing" and "projector.pkl" in status["error"]
+
+
 HOLDER = """import sys, time
 from pathlib import Path
 from slopymemory import platform_ops

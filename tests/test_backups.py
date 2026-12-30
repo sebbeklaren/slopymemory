@@ -137,7 +137,7 @@ def test_a_failed_backup_refuses_the_start_with_the_reason_and_marks_nothing(tmp
 
 def test_a_server_already_up_is_not_dumped(tmp_home, free_port, fake_http_server, monkeypatch):
     st = Store(name="u", dialect="coding", port=fake_http_server, database="u_db", postgres="system"); st.save()
-    monkeypatch.setattr(server, "_owns", lambda pid, store: True)       # the fake runs in this process
+    monkeypatch.setattr(server, "_owns", lambda pid, store, *read: True)       # the fake runs in this process
     monkeypatch.setattr(backups, "dump", lambda s: pytest.fail("dumped a running store"))
     server.ensure_up(st)
 

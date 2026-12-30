@@ -278,7 +278,7 @@ async def test_a_server_that_never_completes_the_handshake_is_a_failure_within_t
     Store(name="hang", dialect="coding", port=hanging_mcp_server, database="x", postgres="system").save()
     r = Registry.load(); r.link(repo, "hang"); r.save()
     monkeypatch.setenv("SLOPYMEM_CWD", str(repo))
-    monkeypatch.setattr(server, "_owns", lambda pid, store: True)       # the fake runs in this process
+    monkeypatch.setattr(server, "_owns", lambda pid, store, *read: True)       # the fake runs in this process
     monkeypatch.setattr(server, "DEADLINE_S", 0.5)
     launcher = Launcher()
     t0 = time.monotonic()

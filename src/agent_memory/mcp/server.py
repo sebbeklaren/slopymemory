@@ -106,6 +106,8 @@ _recovered: dict | None = None              # the last drain's outcome, attached
 
 UNAVAILABLE_MESSAGE = ("The memory database is not reachable; nothing can be retrieved. Tell the user. "
                        "Fix: SETUP.md#postgres. To report it: slopymem doctor --report")
+HELD_FILES_MESSAGE = ("Saved to disk, not yet placed: a file of the store cannot be read or written now. It is tried again at the "
+                      "next call. Tell the user, with the error. See SETUP.md#held")
 FILES_MESSAGE = ("A file of the store cannot be read or written now, so nothing can be retrieved; it is tried again at the next "
                  "call. Tell the user, with the error. See SETUP.md#held")
 
@@ -315,7 +317,8 @@ def memory_save(text: str, scope: str | None = None, thread: str | None = None,
             down = not own or not isinstance(e, psycopg.Error) or isinstance(e, psycopg.OperationalError)
             refused = isinstance(e, StoreMismatch)
             _mark_safely(not down, None if not down else err, refused)
-            message = REFUSED_MESSAGE if refused else HELD_MESSAGE if down else REJECTED_MESSAGE
+            message = (REFUSED_MESSAGE if refused else HELD_FILES_MESSAGE if isinstance(e, OSError)
+                       else HELD_MESSAGE if down else REJECTED_MESSAGE)
             out = _with_recovered(_held_reply(mid, err, message))   # a partial drain before the fault is still reported
     _log({"tool": "memory_save", "session_key": session_key,
           # FULL text, not an 80-char snippet: a warm save's text is recoverable via memory_id, but
@@ -476,8 +479,8 @@ def main() -> None:
     _embedder = NomicEmbedder()  # load once, stay warm
     _store = LiveStore(_embedder)
     _store.say = lambda line: _say(f"memory server: {line}")
-    _store.warmup()
     try:
+        _store.warmup()
         conn = _connect()
         try:
             with _lock, _finished_before_a_stop():
@@ -488,6 +491,12 @@ def main() -> None:
     except StoreMismatch as e:
         _mark_safely(False, du.clean_error(e), refused=True)
         _say(f"memory server: {e}")
+        sys.exit(1)
+    except OSError as e:
+        err = du.clean_error(e)
+        _mark_safely(False, err)
+        _say(f"memory server: a file of the store cannot be read or written ({err}); this server ends, start it again once it "
+             "can — see SETUP.md#held")
         sys.exit(1)
     except psycopg.Error as e:
         err = du.clean_error(e)
