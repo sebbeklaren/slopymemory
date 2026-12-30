@@ -3,7 +3,9 @@
 What a user of slopymemory notices, newest first. A release that changes the code the store servers run says so:
 restart each running store with `slopymem stop <name>` and `slopymem start <name>`.
 
-## Unreleased
+## 0.7.1
+
+Restart your stores: `slopymem stop <name>` then `slopymem start <name>` (an automatic update does this for you).
 
 - Fixed: a backup made before an update is never replaced by a later one. Before, starting a store again after an update
   that did not come up, or going back a version and forward again, could overwrite it with newer data. The database is
@@ -13,6 +15,7 @@ restart each running store with `slopymem stop <name>` and `slopymem start <name
   start it again until it does. Otherwise the next update may make no backup.
 - Fixed: a store's server that is up but slow to answer is waited for. Before, a second one was started beside it, which
   after an update could leave the old server's later memories without a backup. If it never answers, the error names it.
+- Fixed: a save no longer fails on a file system that cannot sync a folder to disk.
 - New: `SLOPYMEM_BACKUP_TIMEOUT` (seconds) gives the backup of a very large store longer than 600 s.
 - `slopymem doctor` counts the backups as store data, and `remove` and `uninstall` say that the backups stay.
 
