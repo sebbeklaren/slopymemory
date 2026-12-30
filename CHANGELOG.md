@@ -31,6 +31,8 @@ Restart your stores: `slopymem stop <name>` then `slopymem start <name>` (an aut
   out. `SLOPYMEM_SERVER_ENV` (names separated by commas) passes more on.
 - Linux too: a few Postgres and doctor messages say more (the reason a started Postgres does not answer; 'exited with
   code N'; the doctor's postgres fix text; a harness command that cannot start is reported instead of crashing).
+- Linux too: the install plan looks for the model in the right folder when `HUGGINGFACE_HUB_CACHE`, the older name of
+  `HF_HUB_CACHE`, is set.
 
 ## 0.6.11
 

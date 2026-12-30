@@ -1,5 +1,6 @@
 """`install.sh --plan --json`: everything an install would do, reported before it does anything — so a harness can
 show a consent screen built only from what the installer itself says."""
+import ast
 import json
 import os
 import subprocess
@@ -220,6 +221,20 @@ def test_the_hub_cache_fallback_honours_xdg_cache_home(tmp_path, monkeypatch):
         monkeypatch.delenv(v, raising=False)
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
     assert install_steps.hub_cache_from_env() == tmp_path / "xdg" / "huggingface" / "hub"
+
+
+@pytest.mark.parametrize("names", [("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_HOME", "XDG_CACHE_HOME"),
+                                   ("HUGGINGFACE_HUB_CACHE", "HF_HOME", "XDG_CACHE_HOME"), ("HF_HOME", "XDG_CACHE_HOME"),
+                                   ("XDG_CACHE_HOME",)])
+def test_the_hub_cache_fallback_finds_the_folder_huggingface_hub_uses(tmp_path, monkeypatch, names):
+    """The first name set wins, as in huggingface_hub itself, which is asked in a fresh process."""
+    for v in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_HOME", "XDG_CACHE_HOME"):
+        monkeypatch.delenv(v, raising=False)
+    for v in names:
+        monkeypatch.setenv(v, str(tmp_path / v))
+    said = subprocess.run([sys.executable, "-c", "from huggingface_hub.constants import HF_HUB_CACHE; print(ascii(HF_HUB_CACHE))"],
+                          capture_output=True, text=True, check=True).stdout
+    assert install_steps.hub_cache_from_env() == Path(ast.literal_eval(said))
 
 
 def test_a_failure_while_planning_is_reported_as_json_not_a_traceback(tmp_path, monkeypatch, capsys):

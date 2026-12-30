@@ -322,9 +322,9 @@ def hub_cache() -> Path:
 
 
 def hub_cache_from_env() -> Path:
-    """huggingface_hub's rule without huggingface_hub (the bare interpreter): HF_HUB_CACHE, else HF_HOME/hub, else
-    $XDG_CACHE_HOME/huggingface/hub, else ~/.cache/huggingface/hub."""
-    if (c := os.environ.get("HF_HUB_CACHE")):
+    """huggingface_hub's rule without huggingface_hub (the bare interpreter): HF_HUB_CACHE, else its older name
+    HUGGINGFACE_HUB_CACHE, else HF_HOME/hub, else $XDG_CACHE_HOME/huggingface/hub, else ~/.cache/huggingface/hub."""
+    if (c := os.environ.get("HF_HUB_CACHE") or os.environ.get("HUGGINGFACE_HUB_CACHE")):
         return Path(c)
     base = os.environ.get("HF_HOME") or Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "huggingface"
     return Path(base) / "hub"
