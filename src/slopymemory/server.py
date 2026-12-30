@@ -18,6 +18,7 @@ SERVER_MODULE = "agent_memory.mcp.server"
 # dominated by the embedder load. Deadline = 3× that, floored at 60 s, so a slow disk or a first
 # model fetch does not read as a failure.
 DEADLINE_S = 60.0
+FOREIGN_S = 3.0          # a port held by a program that is not this store's server is waited for no longer than this
 VERSION_ENV = "SLOPYMEM_SERVER_VERSION"        # in a server's environment: the version that started it (0.7.0 and older: none)
 
 
@@ -95,30 +96,32 @@ def spawn_detached(store: Store):
 
 def _check_record(store: Store) -> None:
     """The record says the installed version may have touched the data last. When the server on the port was started by
-    another version, that one goes on writing: the record is removed, or the next start would make no backup."""
-    version = updates.installed()
-    if backups.recorded(store) != version:          # the next start backs up as it is
-        return
+    another version, that one goes on writing: the record is removed, or the next start would make no backup. Never
+    raises: a stop must go on, and a start's own error must be the one told."""
     try:
+        version = updates.installed()
+        if backups.recorded(store) != version:      # the next start backs up as it is
+            return
         pid = pid_on_port(store.port)
-    except RuntimeError:                            # no `ss`: not known
-        return
-    if pid is None or not _owns(pid, store):
-        return
-    env = platform_ops.environ(pid)                 # inherited, so also right for a venv's child interpreter on Windows
-    if f"{VERSION_ENV}={version} " in env or env.startswith("(unreadable"):
-        return
-    try:
-        backups.forget(store)
-        done = "the record of the version is removed, the next start backs the database up first"
-    except OSError as e:
-        done = f"the record of the version could not be removed, so the next start makes no backup: {e}"
-    platform_ops.note_start(store.log_file(), f"port {store.port} is served by pid {pid}, started by another version than "
-                                              f"{version}: {done}")
+        if pid is None or not _owns(pid, store):
+            return
+        env = platform_ops.environ(pid)             # inherited, so also right for a venv's child interpreter on Windows
+        if f"{VERSION_ENV}={version} " in env or env.startswith("(unreadable"):
+            return
+        said = f"port {store.port} is served by pid {pid}, started by another version, or by 0.7.0's launcher: "
+        try:
+            backups.forget(store)
+            said += "the record of the version is removed, the next start backs the database up first"
+        except OSError as e:
+            said += f"the record of the version could not be removed, so the next start may make no backup: {e}"
+    except Exception as e:
+        said = f"which version serves port {store.port} was not checked: {type(e).__name__}: {e}"
+    platform_ops.note_start(store.log_file(), said)
 
 
 def ensure_up(store: Store, deadline_s: float = DEADLINE_S) -> None:
     if probe(store.port):
+        _check_record(store)
         return
     store.path().mkdir(parents=True, exist_ok=True)
     with platform_ops.locked(store.lock_file()):     # the second caller waits here while the first starts
@@ -127,10 +130,12 @@ def ensure_up(store: Store, deadline_s: float = DEADLINE_S) -> None:
             if not platform_ops.port_taken(store.port):
                 break
             # A server that is up but slow (a suspend, swap, load). One started beside it would change the data under it.
-            if time.monotonic() - t0 >= deadline_s:
-                raise _silent(store, deadline_s)
+            waited = time.monotonic() - t0
+            if waited >= deadline_s or waited >= FOREIGN_S and _foreign(store):
+                raise _silent(store, waited)
             time.sleep(0.25)
         else:
+            _check_record(store)
             return
         if store.postgres == "embedded":              # the server's database must be answering before the server is
             try:
@@ -171,6 +176,17 @@ def _owns(pid: int, store: Store) -> bool:
     environment carries the port this store gave it (every server spawned here does; so do the test fakes)."""
     return (SERVER_MODULE in platform_ops.cmdline(pid)
             or f"AM_MCP_PORT={store.port} " in platform_ops.environ(pid))
+
+
+def _foreign(store: Store) -> bool:
+    """Whether the port is known to be held by a program that is not this store's server. False when it cannot be told."""
+    try:
+        pid = pid_on_port(store.port)
+    except RuntimeError:                            # no `ss`
+        return False
+    if pid is None or platform_ops.cmdline(pid).startswith("(unreadable") or platform_ops.environ(pid).startswith("(unreadable"):
+        return False
+    return not _owns(pid, store)
 
 
 def stop(store: Store, wait_s: float = 10.0) -> bool:

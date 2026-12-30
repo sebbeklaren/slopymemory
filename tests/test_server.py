@@ -119,6 +119,28 @@ def test_stop_refuses_a_process_that_is_not_this_stores_server(tmp_home, free_po
         p.send_signal(signal.SIGTERM); p.wait(5)
 
 
+def test_ensure_up_gives_up_early_on_a_port_another_program_holds(tmp_home, free_port, monkeypatch):
+    """Every call would wait the whole deadline, one after the other on the start lock, for a program that never is ours."""
+    import subprocess
+    st = Store(name="held", dialect="coding", port=free_port, database="h", postgres="system"); st.save()
+    monkeypatch.setattr(server, "spawn_detached", lambda st: pytest.fail("started beside it"))
+    p = subprocess.Popen([sys.executable, "-c", f"import socket,time; s=socket.socket(); s.bind(('127.0.0.1', {free_port})); "
+                                                f"s.listen(); time.sleep(60)"])
+    try:
+        for _ in range(100):
+            if server.pid_on_port(free_port): break
+            time.sleep(0.1)
+        t0 = time.monotonic()
+        with pytest.raises(server.ServerNotUp) as e:
+            server.ensure_up(st, deadline_s=25)
+        assert time.monotonic() - t0 < 15
+        assert f"another program (pid {server.pid_on_port(free_port)}) holds port {free_port}" in str(e.value)
+    finally:
+        with contextlib.suppress(ProcessLookupError, TypeError):
+            platform_ops.stop_process(server.pid_on_port(free_port))     # Windows: the child of a venv's python.exe
+        p.kill(); p.wait(5)
+
+
 def test_stop_reports_a_port_that_answers_with_no_visible_owner(tmp_home, fake_http_server, monkeypatch):
     """`ss -p` shows pids only for the caller's own processes: a port that answers but shows no owner is
     'someone else's process', reported as such — never 'was not running'."""

@@ -39,7 +39,9 @@ def _up_script(tmp_home, stall="never"):
                  f"        while os.path.exists({str(stall)!r}): time.sleep(0.05)\n"
                  "        s.send_response(406); s.end_headers()\n"
                  "    def log_message(s,*a): pass\n"
-                 "http.server.HTTPServer(('127.0.0.1', int(os.environ['AM_MCP_PORT'])), H).serve_forever()\n")
+                 "class S(http.server.HTTPServer):\n"
+                 "    allow_reuse_address = os.name != 'nt'\n"          # there it lets a second server take a port in use
+                 "S(('127.0.0.1', int(os.environ['AM_MCP_PORT'])), H).serve_forever()\n")
     return f
 
 
@@ -191,9 +193,10 @@ def test_an_adopted_dsn_with_its_own_passfile_reaches_pg_dump_as_it_is(tmp_home,
 def migrating(tmp_home, free_port, tmp_path, monkeypatch):
     """A store last started on 0.0.1 whose database is one file: pg_dump copies it, and the new version's server changes
     it to what `writes` holds before it answers, as a schema change does. While `crash` exists the server exits there;
-    else it answers `wait` (two) seconds later, and holds its port without an answer while `stall` exists."""
+    else it answers `wait` (two) seconds later, and holds its port without an answer while `stall` exists.
+    A server started with `wait` "held" goes on loading until the file `hold` is gone."""
     data, crash, bin_dir = tmp_path / "database", tmp_path / "crash", tmp_path / "copying_pg_bin"
-    wait, stall = tmp_path / "wait", tmp_path / "stall"; wait.write_text("2")
+    wait, stall, hold = tmp_path / "wait", tmp_path / "stall", tmp_path / "hold"; wait.write_text("2")
     data.write_text("pre-update")
     writes = tmp_path / "writes"; writes.write_text("changed by the new version")
     bin_dir.mkdir()
@@ -206,16 +209,19 @@ def migrating(tmp_home, free_port, tmp_path, monkeypatch):
     st.path().mkdir(parents=True, exist_ok=True)
     (st.path() / "code-version").write_text("0.0.1\n")
     up = _up_script(tmp_home, stall)
-    up.write_text(f"import os, sys, time\nwait = float(open({str(wait)!r}).read())\nopen({str(data)!r}, 'w').write(open({str(writes)!r}).read())\n"
-                  f"if os.path.exists({str(crash)!r}): sys.exit(3)\ntime.sleep(wait)\n" + up.read_text())
+    up.write_text(f"import os, sys, time\nwait = open({str(wait)!r}).read()\nopen({str(data)!r}, 'w').write(open({str(writes)!r}).read())\n"
+                  f"if os.path.exists({str(crash)!r}): sys.exit(3)\n"
+                  f"while wait == 'held' and os.path.exists({str(hold)!r}): time.sleep(0.05)\n"
+                  f"time.sleep(0 if wait == 'held' else float(wait))\n" + up.read_text())
     cmd = [sys.executable, str(up)]
     monkeypatch.setattr(server, "server_command", lambda s: cmd)
-    st.cmd, st.data, st.crash, st.writes, st.wait, st.stall, st.started = cmd, data, crash, writes, wait, stall, []
+    st.cmd, st.data, st.crash, st.writes, st.wait, st.stall, st.hold, st.started = (
+        cmd, data, crash, writes, wait, stall, hold, [])
     spawn = server.spawn_detached
     monkeypatch.setattr(server, "spawn_detached", lambda s: (st.started.append(p := spawn(s)), p)[1])
     yield st
-    stall.unlink(missing_ok=True)
-    _until(lambda: all(p.poll() is not None or server.probe(st.port) for p in st.started))
+    stall.unlink(missing_ok=True); hold.unlink(missing_ok=True)
+    _until(lambda: server.probe(st.port) or all(_ended(p) for p in st.started))
     server.stop(st)
 
 
@@ -234,6 +240,15 @@ def _start(st, monkeypatch, version, writes, dies=False, deadline_s=30, wait=2):
         server.ensure_up(st, deadline_s=deadline_s)
         return True
     except server.ServerNotUp:
+        return False
+
+
+def _ended(p) -> bool:
+    """Not `poll()`: the Scheduled Task's starter stops watching once the port answers, and no exit code follows."""
+    try:
+        p.wait(0)
+        return True
+    except subprocess.TimeoutExpired:
         return False
 
 
@@ -467,8 +482,8 @@ def test_an_older_server_that_took_the_port_first_is_backed_up_before_the_next_s
     _give_up(migrating, monkeypatch, "0.0.1", "by 0.0.1", wait=3)
     assert _start(migrating, monkeypatch, "0.0.2", "schema of 0.0.2", wait=6)       # answered by 0.0.1
     assert backups.recorded(migrating) is None
-    assert "another version" in migrating.log_file().read_text(errors="replace")
-    _until(lambda: migrating.started[1].poll() is not None)                         # 0.0.2 dies on the port
+    assert "another version, or by 0.7.0's launcher" in migrating.log_file().read_text(errors="replace")
+    _until(lambda: _ended(migrating.started[1]))                         # 0.0.2 dies on the port
     migrating.data.write_text("weeks of 0.0.1 data"); server.stop(migrating)
     assert _start(migrating, monkeypatch, "0.0.2", "changed by 0.0.2")
     assert _dumps(migrating)[-1] == ("unknown", "weeks of 0.0.1 data")
@@ -476,20 +491,60 @@ def test_an_older_server_that_took_the_port_first_is_backed_up_before_the_next_s
 
 def test_an_older_server_that_comes_up_after_the_new_one_died_is_backed_up_too(migrating, monkeypatch):
     """Nothing held the port when the new server's start ended: the stop is where the older one is seen."""
-    _give_up(migrating, monkeypatch, "0.0.1", "by 0.0.1", wait=6)
+    migrating.hold.touch()
+    _give_up(migrating, monkeypatch, "0.0.1", "by 0.0.1", wait="held")
     assert not _start(migrating, monkeypatch, "0.0.2", "schema of 0.0.2", dies=True)
     assert backups.recorded(migrating) == "0.0.2"
+    migrating.hold.unlink()
     _until(lambda: server.probe(migrating.port))
     migrating.data.write_text("weeks of 0.0.1 data"); server.stop(migrating)
     assert _start(migrating, monkeypatch, "0.0.2", "changed by 0.0.2")
     assert _dumps(migrating)[-1] == ("unknown", "weeks of 0.0.1 data")
 
 
+def test_an_older_server_found_up_is_backed_up_also_when_it_ends_by_a_crash(migrating, monkeypatch):
+    """The next session finds it answering and starts nothing: the only look at it there may be."""
+    migrating.hold.touch()
+    _give_up(migrating, monkeypatch, "0.0.1", "by 0.0.1", wait="held")
+    assert not _start(migrating, monkeypatch, "0.0.2", "schema of 0.0.2", dies=True)
+    migrating.hold.unlink()
+    _until(lambda: server.probe(migrating.port))
+    server.ensure_up(migrating)
+    assert len(migrating.started) == 2 and backups.recorded(migrating) is None
+    migrating.data.write_text("weeks of 0.0.1 data")
+    platform_ops.stop_process(server.pid_on_port(migrating.port))                   # not by `server.stop`
+    _until(lambda: not platform_ops.port_taken(migrating.port))
+    assert _start(migrating, monkeypatch, "0.0.2", "changed by 0.0.2")
+    assert _dumps(migrating)[-1] == ("unknown", "weeks of 0.0.1 data")
+
+
+def test_the_look_at_the_running_servers_version_never_raises(migrating, monkeypatch):
+    """Broken package metadata: the server is still stopped, and a start's own error is still the one told."""
+    assert _start(migrating, monkeypatch, "0.0.1", "by 0.0.1", wait=0)
+
+    def gone():
+        raise updates.md.PackageNotFoundError("slopymemory")
+
+    monkeypatch.setattr(updates, "installed", gone)
+    server.ensure_up(migrating)
+    assert server.stop(migrating) is True and not server.probe(migrating.port)
+    assert "PackageNotFoundError" in migrating.log_file().read_text(errors="replace")
+
+
+def test_a_port_whose_owner_cannot_be_asked_is_said_in_the_log(migrating, monkeypatch):
+    assert _start(migrating, monkeypatch, "0.0.1", "by 0.0.1", wait=0)
+    with monkeypatch.context() as m:
+        m.setattr(server, "pid_on_port", lambda port: (_ for _ in ()).throw(RuntimeError("ss not found")))
+        server.ensure_up(migrating)
+    log = migrating.log_file().read_text(errors="replace")
+    assert "not checked" in log and "ss not found" in log and backups.recorded(migrating) == "0.0.1"
+
+
 def test_a_slow_start_overtaken_by_its_own_retry_keeps_the_record(migrating, monkeypatch):
     """Same version both times: a dump at every start of a slow machine would push out the good ones."""
     _give_up(migrating, monkeypatch, "0.0.1", "by 0.0.1", wait=3)
     assert _start(migrating, monkeypatch, "0.0.1", "by 0.0.1", wait=6)
-    _until(lambda: migrating.started[1].poll() is not None)
+    _until(lambda: _ended(migrating.started[1]))
     server.stop(migrating)
     assert backups.recorded(migrating) == "0.0.1" and _dumps(migrating) == []
 
