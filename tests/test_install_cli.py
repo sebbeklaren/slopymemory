@@ -316,7 +316,7 @@ def test_uninstall_data_tries_again_for_a_file_another_process_holds_for_a_momen
     assert refused and code == 0 and not (tmp_home / "stores").exists(), out
 
 
-@pytest.mark.parametrize("why", ["stop", "lock"])
+@pytest.mark.parametrize("why", ["stop", "lock", "foreign"])
 def test_uninstall_data_keeps_a_store_whose_server_may_still_run_and_ends_there(tmp_home, tmp_path, monkeypatch, fake_pg, why):
     """Its database is not dropped under a server, and what is needed to try again stays: its settings and the venv."""
     _installed_home(tmp_home, tmp_path, monkeypatch, fake_pg)
@@ -326,15 +326,18 @@ def test_uninstall_data_keeps_a_store_whose_server_may_still_run_and_ends_there(
     def stop(st, wait_s=10.0):
         waits.append(wait_s)
         if why == "stop" and st.name == "one": raise RuntimeError("store one: server pid 7 did not exit")
+        if why == "foreign" and st.name == "one": raise srv.NotOurs("store one: port 8780 is held by pid 7, which is not this store's server")
         return True
     monkeypatch.setattr(srv, "stop", stop)
     if why == "lock":
         Store.load("one").lock_file().mkdir()
     code, out = run(["uninstall", "--data"], stdin="y\ny\ny\n")
-    assert code == 1 and fake_pg.dropped == ["two_memory"] and set(waits) == {srv.DEADLINE_S}
-    assert ("server pid 7 did not exit" if why == "stop" else str(Store.load("one").lock_file())) in out
-    assert "nothing more was removed" in out and "store one" in out and "uninstall --data" in out
-    assert Store.exists("one") and not Store.exists("two") and (tmp_home / "venv").exists() and (tmp_home / "pg").exists()
+    assert code == 1 and fake_pg.dropped == [] and set(waits) == {srv.DEADLINE_S}         # nothing at all: it cannot finish
+    assert {"stop": "server pid 7 did not exit", "lock": str(Store.load("one").lock_file()), "foreign": "held by pid 7"}[why] in out
+    last = out[out.index("no store was removed"):]
+    assert "store one" in last and "store two" not in last and "uninstall --data" in last
+    assert ("not this store's server" in last) is (why == "foreign") and ("could not be stopped" in last) is (why != "foreign")
+    assert Store.exists("one") and Store.exists("two") and (tmp_home / "venv").exists() and (tmp_home / "pg").exists()
 
 
 def test_uninstall_data_removes_the_embedded_postgres_port_and_password_files(tmp_home, tmp_path, monkeypatch, fake_pg):

@@ -937,7 +937,7 @@ def cmd_uninstall(a) -> int:
             if restored:
                 return fail(f"harness memory ({', '.join(restored)}) was already restored above; nothing else removed")
             return fail("nothing removed")
-    kept = []                               # --data: stores whose server may still run, or that a start could still take
+    kept, foreign = [], []                  # --data: stores whose server may still run, or that a start could still take
     with contextlib.ExitStack() as no_start:
         for st in list(stores) if a.data else []:       # none can come between a store's stop and its drop
             try:
@@ -954,11 +954,16 @@ def cmd_uninstall(a) -> int:
             except RuntimeError as e:
                 rc = fail(str(e))
                 if a.data:
-                    kept.append(st)
+                    (foreign if isinstance(e, srv.NotOurs) else kept).append(st)
         platform_ops.sweep_requests(home)   # Windows: they hold environment values; before anything can end this early
+        if kept or foreign:                 # it cannot finish: no database goes, and what is needed to try again stays
+            def named(some): return ", ".join(f"store {st.name}" for st in some)
+            why = [f"{named(kept)} could not be stopped or locked"] if kept else []
+            why += [f"the port of {named(foreign)} is held by something that is not this store's server; end it, or give the "
+                    f"store another port in its store.toml"] if foreign else []
+            return fail(f"no store was removed, nor the venv: {'; '.join(why)} (see above). Then run "
+                        f"`slopymem uninstall --data` again")
         for st in stores if a.data else []:
-            if st in kept:                  # never under a server that may still use it
-                continue
             pg = postgres(st.postgres)
             try:
                 if pg.database_exists(st.database):
@@ -971,9 +976,6 @@ def cmd_uninstall(a) -> int:
             _delete(st.toml_file(), errors); _delete(st.server_lock(), errors)
             if errors:
                 rc = fail(f"{st.name}: not fully removed: " + "; ".join(errors))
-    if kept:                                # its server runs from the venv, its settings are needed to try again
-        return fail(f"nothing more was removed: {', '.join(f'store {st.name}' for st in kept)} could not be stopped or locked (see "
-                    f"above), so its database, its settings and the venv are KEPT. Then run `slopymem uninstall --data` again")
     if pgdir.exists():                      # in both modes, before the venv: pg_ctl and the postmaster binary live there
         try:
             print("embedded Postgres stopped" if postgres("embedded").stop() else "embedded Postgres was not running")

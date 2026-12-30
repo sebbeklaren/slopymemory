@@ -411,7 +411,7 @@ def test_another_homes_server_on_our_port_is_not_ended(st, other_home):
     for _ in range(100):
         if server.probe(st.port): break
         time.sleep(0.05)
-    with pytest.raises(RuntimeError, match="not this store's"):
+    with pytest.raises(server.NotOurs, match="not this store's"):
         server.stop(st)
     assert _runs(st.others[0])
 

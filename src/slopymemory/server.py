@@ -30,6 +30,10 @@ class ServerNotUp(RuntimeError):
     """The store's server is not answering; the message names the store, the diagnosis and the anchor."""
 
 
+class NotOurs(RuntimeError):
+    """The store's port is held by something that is not this store's server; nobody was signalled."""
+
+
 def _timed_out(store: Store, seconds: float) -> ServerNotUp:
     return ServerNotUp(f"store {store.name}: no server answering on port {store.port} after {seconds:.0f}s; "
                        f"log: {store.log_file()} — see SETUP.md#servers")
@@ -342,8 +346,8 @@ def stop(store: Store, wait_s: float = 10.0) -> bool:
         elif not _owns(pid, store):
             if platform_ops.ended(pid) and not probe(store.port):       # it ended between the two looks
                 return False
-            raise RuntimeError(f"store {store.name}: port {store.port} is held by pid {pid}, which is not this store's "
-                               f"server (command: {platform_ops.cmdline(pid).strip()[:120]}); not signalled — see SETUP.md#servers")
+            raise NotOurs(f"store {store.name}: port {store.port} is held by pid {pid}, which is not this store's "
+                          f"server (command: {platform_ops.cmdline(pid).strip()[:120]}); not signalled — see SETUP.md#servers")
         else:
             _check_record(store)        # an older server may have come up after a newer one's start had failed
         t0 = time.monotonic()
