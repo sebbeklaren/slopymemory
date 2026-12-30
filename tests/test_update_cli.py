@@ -1,9 +1,18 @@
+import os
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from slopymemory import cli, updates
+from slopymemory import cli, platform_ops, updates
+
+_updates_unavailable = platform_ops.updates_unavailable
+
+
+@pytest.fixture(autouse=True)
+def updates_work_here(monkeypatch):
+    """These tests are about the updater itself, which the Windows runner would otherwise never reach."""
+    monkeypatch.setattr(platform_ops, "updates_unavailable", lambda: None)
 
 
 def _git(*a, cwd=None):
@@ -72,7 +81,7 @@ def test_update_refuses_a_clone_with_local_changes(installed, tmp_path, capsys):
 def test_update_with_the_clone_gone_prints_the_manual_path(installed, capsys):
     import shutil
     remote, work, calls = installed
-    shutil.rmtree(work)
+    shutil.rmtree(work, onexc=lambda f, p, _: (os.chmod(p, 0o700), f(p)))     # git objects are read-only: Windows
     assert cli.main(["update", "--yes"]) == 1
     err = capsys.readouterr().err
     assert str(remote) in err and "./install.sh" in err and "SETUP.md#update" in err
@@ -425,3 +434,16 @@ def test_auto_run_retries_a_failed_or_blocked_release_only_once_it_is_due(auto, 
         assert updates.read_result()["outcome"] == "ok" and _head(work) != before
     else:
         assert updates.read_result() == last and _head(work) == before and calls == []
+
+
+@pytest.mark.parametrize("argv", [["update"], ["update", "--check", "on"], ["update", "--auto-update", "on"]])
+def test_update_on_windows_says_it_comes_later_and_runs_no_git(installed, monkeypatch, capsys, argv):
+    monkeypatch.setattr(platform_ops, "updates_unavailable", _updates_unavailable)     # the real answer again
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", True)
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: pytest.fail("ran a program"))
+    before = updates.install_file().read_bytes()
+    assert cli.main(argv) != 0
+    said = capsys.readouterr()
+    assert "automatic updates on Windows come in a later release" in said.out + said.err
+    assert "install.sh" not in said.out + said.err
+    assert installed[2] == [] and updates.install_file().read_bytes() == before

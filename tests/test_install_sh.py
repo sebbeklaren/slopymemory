@@ -4,6 +4,9 @@ the fake uv "syncs" by dropping the fake tools into the venv path the script cho
 import os, shutil, stat, subprocess
 from pathlib import Path
 import pytest
+from portable import WINDOWS
+
+pytestmark = pytest.mark.linux_only            # install.sh, run by bash
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "install.sh"

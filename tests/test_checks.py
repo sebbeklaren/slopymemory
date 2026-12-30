@@ -1,8 +1,9 @@
+import pytest
 import re
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
-from slopymemory import checks
+from slopymemory import checks, platform_ops
 from slopymemory.store import Store
 
 
@@ -112,6 +113,7 @@ def test_registry_check_fails_on_a_malformed_store_or_registry_file(tmp_home):
     assert f.ok is False and "registry.toml" in f.detail
 
 
+@pytest.mark.linux_only                        # ss
 def test_servers_check_fails_when_ss_is_missing(tmp_home, tmp_path, monkeypatch):
     Store(name="a", dialect="coding", port=8780, database="a_db", postgres="system").save()
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
@@ -379,7 +381,7 @@ def test_loader_refusal_is_the_embedders_own_resolution_of_both_pins(tmp_path, m
 
 
 def test_python_check_says_which_home_is_in_use_and_why(tmp_home, monkeypatch):
-    (tmp_home / "venv" / "bin").mkdir(parents=True); (tmp_home / "venv" / "bin" / "python").write_text("")
+    py = platform_ops.venv_program(tmp_home / "venv", "python"); py.parent.mkdir(parents=True); py.write_text("")
     f = checks.by_id("python").run()
     assert f.ok and f"home {tmp_home}" in f.detail and "SLOPYMEM_HOME" in f.detail
     monkeypatch.delenv("SLOPYMEM_HOME"); monkeypatch.setattr(sys, "prefix", str(tmp_home / "venv"))
@@ -424,7 +426,7 @@ def test_nothing_the_user_reads_calls_the_substrate_vendored_or_exported():
     root = Path(__file__).resolve().parent.parent
     files = [*(root / "src").rglob("*.py"), root / "SETUP.md", root / "README.md", root / "pyproject.toml"]
     stale = re.compile(r"vendored|export scanner|the export\b|maintainers' export")
-    hits = [f"{f.relative_to(root)}:{i}" for f in files for i, line in enumerate(f.read_text().splitlines(), 1)
+    hits = [f"{f.relative_to(root)}:{i}" for f in files for i, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1)
             if stale.search(line)]
     assert not hits, hits
     assert not (root / "EXPORT.txt").exists()
@@ -485,6 +487,13 @@ def test_doctor_report_prints_the_block_and_exits_zero(tmp_home, capsys):
     assert "Open an issue" in capsys.readouterr().out
 
 
+@pytest.fixture
+def updates_work_here(monkeypatch):
+    """The check's own lines, which the Windows runner would otherwise never reach."""
+    monkeypatch.setattr(platform_ops, "updates_unavailable", lambda: None)
+
+
+@pytest.mark.usefixtures("updates_work_here")
 def test_update_check_names_a_newer_version_and_the_command(tmp_home, monkeypatch):
     import json, time
     from slopymemory import updates
@@ -496,6 +505,7 @@ def test_update_check_names_a_newer_version_and_the_command(tmp_home, monkeypatc
     assert f.ok and "0.5.0 is available" in f.detail and "slopymem update" in f.detail
 
 
+@pytest.mark.usefixtures("updates_work_here")
 def test_update_check_says_when_it_is_off_or_failing(tmp_home, monkeypatch):
     import json, time
     from slopymemory import updates
@@ -507,6 +517,7 @@ def test_update_check_says_when_it_is_off_or_failing(tmp_home, monkeypatch):
     assert "git not found" in checks.by_id("update").run().detail
 
 
+@pytest.mark.usefixtures("updates_work_here")
 def test_update_check_names_an_unreadable_record_and_a_missing_remote(tmp_home):
     from slopymemory import updates
     tmp_home.mkdir(parents=True, exist_ok=True)
@@ -549,6 +560,7 @@ def test_report_says_not_running_or_unreachable(tmp_home, monkeypatch):
     assert "Postgres not running or unreachable" in checks.report()
 
 
+@pytest.mark.usefixtures("updates_work_here")
 def test_update_check_names_the_automatic_setting_and_the_last_run(tmp_home, monkeypatch):
     import json, time
     from slopymemory import updates
@@ -565,6 +577,7 @@ def test_update_check_names_the_automatic_setting_and_the_last_run(tmp_home, mon
     assert f.ok and f.detail == "slopymemory 0.6.8 is the newest known; automatic updates on; last: failed 0.6.7→0.6.8"
 
 
+@pytest.mark.usefixtures("updates_work_here")
 def test_update_check_prints_last_only_when_outcome_from_and_to_are_strings(tmp_home, monkeypatch):
     import json, time
     from slopymemory import updates
@@ -577,3 +590,68 @@ def test_update_check_prints_last_only_when_outcome_from_and_to_are_strings(tmp_
         updates.write_result(bad)
         f = checks.by_id("update").run()
         assert "last:" not in f.detail and "?" not in f.detail, f.detail
+
+
+def test_update_check_on_windows_says_updates_come_later(tmp_home, monkeypatch):
+    from slopymemory import updates
+    tmp_home.mkdir(parents=True, exist_ok=True)
+    updates.write_install(Path("/nonexistent"), [], False, "")
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", True)
+    f = checks.by_id("update").run()
+    assert f.ok and "automatic updates on Windows come in a later release" in f.detail
+    assert "--check on" not in f.detail and "daily update check" not in f.detail
+
+
+@pytest.mark.parametrize("windows, expected", [
+    (False, "ss failed: boom — install iproute2"),                                  # Linux: the text as it was
+    (True, "could not look up which process holds a port: boom")])
+def test_servers_check_words_a_failed_port_lookup_for_its_system(tmp_home, monkeypatch, windows, expected):
+    Store(name="a", dialect="coding", port=8780, database="a_db", postgres="system").save()
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", windows)
+    monkeypatch.setattr(checks.srv, "probe", lambda port: False)
+
+    def boom(port):
+        raise OSError("boom")
+    monkeypatch.setattr(checks.srv, "pid_on_port", boom)
+    f = checks.by_id("servers").run()
+    assert f.ok is False and f.detail == expected
+
+
+def test_servers_check_warns_of_a_missing_or_broken_scheduled_task_with_the_fix(tmp_home, monkeypatch):
+    """Windows: a store's server (and the embedded Postgres) is started by a Scheduled Task; a missing or broken one
+    (platform_ops.task_problem; always None on Linux) is a WARN that names `slopymem start <store>`, which recreates
+    it. The check still passes: the next start falls back to a direct start and says so in the log."""
+    Store(name="a", dialect="coding", port=8780, database="a_db", postgres="embedded").save()
+    Store(name="b", dialect="coding", port=8781, database="b_db", postgres="system").save()
+    monkeypatch.setattr(checks.srv, "probe", lambda port: True)
+    monkeypatch.setattr(checks.srv, "pid_on_port", lambda port: 10)
+    problems = {"store-a": "the Scheduled Task \\slopymemory\\x-store-a is missing (ERROR: not found)",
+                "postgres": "the Scheduled Task \\slopymemory\\x-postgres runs C:\\old\\pythonw.exe, not C:\\new\\pythonw.exe"}
+    asked = []
+    monkeypatch.setattr(platform_ops, "task_problem", lambda home, purpose: (
+        asked.append((home, purpose)), platform_ops.TaskProblem(problems[purpose], True) if purpose in problems else None)[1])
+    f = checks.by_id("servers").run()
+    assert f.ok and f.warn
+    assert "x-store-a is missing" in f.detail and "`slopymem start a` recreates it" in f.detail
+    assert "x-postgres runs C:\\old" in f.detail and "b:" in f.detail and "store-b" not in f.detail
+    assert {p for _, p in asked} == {"store-a", "store-b", "postgres"} and all(h == tmp_home for h, _ in asked)
+    monkeypatch.setattr(platform_ops, "task_problem", lambda home, purpose: None)
+    f = checks.by_id("servers").run()
+    assert f.ok and not f.warn
+
+
+def test_servers_check_gives_no_start_command_for_a_task_that_start_cannot_mend(tmp_home, monkeypatch):
+    Store(name="a", dialect="coding", port=8780, database="a_db", postgres="system").save()
+    monkeypatch.setattr(checks.srv, "probe", lambda port: True)
+    monkeypatch.setattr(checks.srv, "pid_on_port", lambda port: 10)
+    monkeypatch.setattr(platform_ops, "task_problem",
+                        lambda home, purpose: platform_ops.TaskProblem("the Task Scheduler service is stopped", False))
+    f = checks.by_id("servers").run()
+    assert f.ok and f.warn and "service is stopped" in f.detail and "recreates" not in f.detail
+
+
+def test_servers_check_names_a_start_request_left_on_disk(tmp_home, monkeypatch):
+    left = tmp_home / "run" / "store-a.request.json"
+    monkeypatch.setattr(platform_ops, "leftover_requests", lambda home: [left])
+    f = checks.by_id("servers").run()
+    assert f.ok and f.warn and str(left) in f.detail and "delete" in f.detail

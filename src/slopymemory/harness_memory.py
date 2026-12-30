@@ -9,7 +9,7 @@ import stat
 import subprocess
 from pathlib import Path
 from typing import Callable
-from . import paths
+from . import paths, platform_ops
 
 KEY = "autoMemoryEnabled"
 ANCHOR = " — see SETUP.md#harness-memory"
@@ -39,7 +39,7 @@ def _records() -> dict:
     if not f.exists():
         return {}
     try:
-        d = json.loads(f.read_text())
+        d = json.loads(f.read_text(encoding="utf-8"))
     except ValueError as e:
         raise HarnessMemoryError(f"{f} does not read ({e}); nothing changed{ANCHOR}") from None
     if not isinstance(d, dict):
@@ -65,7 +65,8 @@ def has_record(harness_id: str) -> bool:
 def _read_settings(f: Path) -> tuple[str | None, dict]:
     if not f.exists():
         return None, {}
-    text = f.read_text()
+    with open(f, encoding="utf-8", newline="") as fh:       # as it is: `on` puts these exact bytes back
+        text = fh.read()
     try:
         d = json.loads(text)
     except ValueError as e:
@@ -233,8 +234,8 @@ def _codex(*args: str) -> str:
     if not _codex_available():
         raise HarnessMemoryError(f"codex is not on PATH; nothing to do for Codex's own memory{ANCHOR}")
     try:
-        return subprocess.run(["codex", *args], check=True, capture_output=True, text=True, timeout=30,
-                              stdin=subprocess.DEVNULL).stdout
+        return subprocess.run([platform_ops.on_path("codex"), *args], check=True, capture_output=True, encoding="utf-8",
+                              errors="replace", timeout=30, stdin=subprocess.DEVNULL).stdout
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
         # OSError also catches FileNotFoundError — a race against the check above, not the normal path
         raise HarnessMemoryError(f"`codex {' '.join(args)}` failed: {getattr(e, 'stderr', '') or e}{ANCHOR}") from None

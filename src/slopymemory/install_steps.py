@@ -2,7 +2,7 @@
 function here: the real download size read from the lock (never a made-up number), the free-space gate, the
 Python check, the model download by its pinned revision, and what the doctor reads back.
 
-Imports are standard-library only at module level: `preflight` runs BEFORE `uv sync`, in an interpreter that
+Imports are standard-library only at module level (`platform_ops` is too): `preflight` runs BEFORE `uv sync`, in an interpreter that
 has nothing installed yet. `huggingface_hub` is imported at the point of use, inside the venv."""
 from __future__ import annotations
 import json
@@ -17,6 +17,8 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
+
+from . import platform_ops
 
 MODEL = "nomic-ai/nomic-embed-text-v1.5"
 MODEL_SIZE_NOTE = "this happens once (about 0.5 GB)"
@@ -91,7 +93,7 @@ def locked_wheels(lock: Path, platform_tags: tuple[str, ...], root: str | None =
     tags. With `root` (the project's own package in the lock), only the packages reachable through its
     `dependencies` count — the dev group is not installed by `uv sync --no-dev`. Without `root`, every package.
     A package with no fitting wheel is skipped (nothing to download for it here; uv would say so itself)."""
-    data = tomllib.loads(lock.read_text())
+    data = tomllib.loads(lock.read_text(encoding="utf-8"))
     packages: dict[str, list[dict]] = {}
     for p in data.get("package", []):
         packages.setdefault(p["name"], []).append(p)
@@ -164,7 +166,7 @@ def remote_size(url: str) -> int | None:
 
 def uv_cache_dir() -> Path | None:
     try:
-        out = subprocess.run(["uv", "cache", "dir"], capture_output=True, text=True, check=True, timeout=30).stdout.strip()
+        out = subprocess.run(["uv", "cache", "dir"], capture_output=True, encoding="utf-8", errors="replace", check=True, timeout=30).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return None
     return Path(out) if out else None
@@ -215,13 +217,9 @@ def check_free_space(path: Path) -> tuple[bool, str]:
 
 
 def check_tools() -> tuple[bool, str]:
-    """The one system tool the package shells out to and cannot do without: `ss` (iproute2) finds the process that
-    holds a store's port — `slopymem stop`, `remove`, and the doctor's servers check. A slim container or a minimal
-    image lacks it; said here, before a byte is downloaded, rather than by a FAIL line after the install."""
-    if shutil.which("ss") is None:
-        return False, ("ss not found — slopymem uses it (from iproute2) to find the process on a store's port: `slopymem stop`, "
-                       "`remove` and the doctor's servers check. Install iproute2 (e.g. apt install iproute2) and re-run — see SETUP.md#servers")
-    return True, f"ss (iproute2): {shutil.which('ss')}"
+    """The system tools the install cannot do without (`platform_ops.required_tools`). A slim container or a minimal
+    image lacks `ss`; said here, before a byte is downloaded, rather than by a FAIL line after the install."""
+    return platform_ops.required_tools()
 
 
 def find_python() -> str | None:
@@ -229,7 +227,7 @@ def find_python() -> str | None:
     `install.sh` step 1 does the same in bash (it has no Python yet at that point); this is the tested reference
     for the message and the order, kept in step with the script by hand."""
     try:
-        out = subprocess.run(["uv", "python", "find", "--system", "3.13"], capture_output=True, text=True, check=True, timeout=60).stdout.strip()
+        out = subprocess.run(["uv", "python", "find", "--system", "3.13"], capture_output=True, encoding="utf-8", errors="replace", check=True, timeout=60).stdout.strip()
         if out:
             return out
     except (OSError, subprocess.SubprocessError):
@@ -239,7 +237,7 @@ def find_python() -> str | None:
             continue
         try:
             v = subprocess.run([found, "-c", "import sys; print(sys.version_info[0], sys.version_info[1])"],
-                               capture_output=True, text=True, check=True, timeout=30).stdout.split()
+                               capture_output=True, encoding="utf-8", errors="replace", check=True, timeout=30).stdout.split()
             if tuple(int(x) for x in v) >= (3, 13):
                 return found
         except (OSError, ValueError, subprocess.SubprocessError):
@@ -269,11 +267,14 @@ def run_step(step_id: str, text: str, fn: Callable[[], object], already: Callabl
 # --- step 2's preflight: the size, the space, the question — before anything is downloaded -------------------------
 
 def preflight(venv: Path, yes: bool, lock: Path | None = None, cache: Path | None = None) -> int:
-    """Refuse without the system tool the package needs (`ss`), print what `uv sync` will download (from the lock,
+    """Refuse on a processor slopymemory does not run on and without the system tool the package needs (`ss`), print what `uv sync` will download (from the lock,
     minus uv's cache, sizes the lock lacks asked of their server), refuse below 4 GB free, and ask. Exit code: 0 to go
     on, 1 to stop."""
     venv = Path(venv)
     lock = Path(lock) if lock is not None else checkout_lock()
+    if (why := platform_ops.unsupported_machine()):
+        print(why)
+        return 1
     for ok, msg in (check_tools(), check_free_space(venv)):
         print(msg)
         if not ok:
@@ -320,13 +321,17 @@ def hub_cache() -> Path:
         return hub_cache_from_env()
 
 
+def hf_home_from_env() -> Path:
+    """huggingface_hub's rule for its folder: HF_HOME, else $XDG_CACHE_HOME/huggingface, else ~/.cache/huggingface."""
+    return Path(os.environ.get("HF_HOME") or Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "huggingface")
+
+
 def hub_cache_from_env() -> Path:
-    """huggingface_hub's rule without huggingface_hub (the bare interpreter): HF_HUB_CACHE, else HF_HOME/hub, else
-    $XDG_CACHE_HOME/huggingface/hub, else ~/.cache/huggingface/hub."""
-    if (c := os.environ.get("HF_HUB_CACHE")):
+    """huggingface_hub's rule without huggingface_hub (the bare interpreter): HF_HUB_CACHE, else its older name
+    HUGGINGFACE_HUB_CACHE, else HF_HOME/hub, else $XDG_CACHE_HOME/huggingface/hub, else ~/.cache/huggingface/hub."""
+    if (c := os.environ.get("HF_HUB_CACHE") or os.environ.get("HUGGINGFACE_HUB_CACHE")):
         return Path(c)
-    base = os.environ.get("HF_HOME") or Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "huggingface"
-    return Path(base) / "hub"
+    return hf_home_from_env() / "hub"
 
 
 def model_cache_dir(model: str = MODEL) -> Path:
@@ -366,7 +371,7 @@ def code_files(weights_snapshot: Path) -> list[str]:
     """The module files the model's config names for its classes (`<repo>--<module>.<Class>` → `<module>.py`)."""
     cfg = Path(weights_snapshot) / "config.json"
     try:
-        auto_map = json.loads(cfg.read_text()).get("auto_map", {})
+        auto_map = json.loads(cfg.read_text(encoding="utf-8")).get("auto_map", {})
     except (ValueError, OSError):
         return []
     mods = {v.split("--", 1)[1].rsplit(".", 1)[0] for v in auto_map.values() if isinstance(v, str) and "--" in v}
@@ -388,7 +393,7 @@ def remote_code_repos(snapshot_dir: Path) -> list[str]:
     if not cfg.exists():
         return []
     try:
-        auto_map = json.loads(cfg.read_text()).get("auto_map", {})
+        auto_map = json.loads(cfg.read_text(encoding="utf-8")).get("auto_map", {})
     except (ValueError, OSError):
         return []
     repos = {v.split("--", 1)[0] for v in auto_map.values() if isinstance(v, str) and "--" in v}

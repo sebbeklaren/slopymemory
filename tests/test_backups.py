@@ -1,7 +1,7 @@
 import subprocess, sys, os, time
 from pathlib import Path
 import pytest
-from slopymemory import backups, server, updates
+from slopymemory import backups, platform_ops, server, updates
 from slopymemory.store import Store
 
 
@@ -95,7 +95,7 @@ def test_embedded_store_uses_the_wheels_pg_dump_or_says_it_is_missing(tmp_home, 
     run = FakeRun()
     monkeypatch.setattr(embedded_pg, "BIN", tmp_home / "wheelbin")
     backups.dump(st, run=run)
-    assert run.calls[0][0][0] == str(tmp_home / "wheelbin" / "pg_dump")
+    assert run.calls[0][0][0] == str(tmp_home / "wheelbin" / platform_ops.exe("pg_dump"))
     monkeypatch.setattr(embedded_pg, "BIN", None)
     with pytest.raises(backups.BackupFailed, match="embedded Postgres binaries are not installed"):
         backups.dump(st, run=run)
@@ -153,7 +153,7 @@ def test_a_server_already_up_is_not_dumped(tmp_home, free_port, fake_http_server
 
 def _pg_tree(root, majors):
     for m in majors:
-        exe = root / m / "bin" / "pg_dump"
+        exe = root / m / "bin" / platform_ops.exe("pg_dump")
         exe.parent.mkdir(parents=True)
         exe.write_text("#!/bin/sh\n")
         exe.chmod(0o755)
@@ -165,7 +165,7 @@ def test_a_system_store_prefers_the_highest_installed_major_pg_dump(tmp_home, fr
     monkeypatch.setenv("SLOPYMEM_PG_ROOT", str(tmp_path / "pg"))
     run = FakeRun()
     backups.dump(st, run=run)
-    assert run.calls[0][0][0] == str(tmp_path / "pg" / "18" / "bin" / "pg_dump")
+    assert run.calls[0][0][0] == str(tmp_path / "pg" / "18" / "bin" / platform_ops.exe("pg_dump"))
 
 
 def test_a_system_store_falls_back_to_path_without_an_installed_major(tmp_home, free_port, tmp_path, fake_pg_dump, monkeypatch):
@@ -174,7 +174,7 @@ def test_a_system_store_falls_back_to_path_without_an_installed_major(tmp_home, 
     monkeypatch.setenv("SLOPYMEM_PG_ROOT", str(tmp_path / "pg"))
     run = FakeRun()
     backups.dump(st, run=run)
-    assert run.calls[0][0][0] == str(fake_pg_dump)
+    assert os.path.normcase(run.calls[0][0][0]) == os.path.normcase(fake_pg_dump)   # which() upper-cases .CMD
 
 
 def test_a_folder_that_is_not_a_major_number_is_ignored(tmp_home, free_port, tmp_path, fake_pg_dump, monkeypatch):
@@ -183,4 +183,17 @@ def test_a_folder_that_is_not_a_major_number_is_ignored(tmp_home, free_port, tmp
     monkeypatch.setenv("SLOPYMEM_PG_ROOT", str(tmp_path / "pg"))
     run = FakeRun()
     backups.dump(st, run=run)
-    assert run.calls[0][0][0] == str(fake_pg_dump)
+    assert os.path.normcase(run.calls[0][0][0]) == os.path.normcase(fake_pg_dump)   # which() upper-cases .CMD
+
+
+@pytest.mark.parametrize("tcp", [False, True])
+def test_an_adopted_dsn_with_its_own_passfile_reaches_pg_dump_as_it_is(tmp_home, free_port, pg_dump_on_path, monkeypatch, tcp):
+    """Only the embedded cluster's own DSN on TCP is rewritten for pg_dump; an adopted store's is libpq's to read."""
+    monkeypatch.setattr(platform_ops, "PG_OVER_TCP", tcp)
+    dsn = f"host=127.0.0.1 port=5433 passfile='{tmp_home}/elsewhere/.pgpass' user=app dbname=app"
+    st = Store(name="s", dialect="coding", port=free_port, database="s_db", postgres="system", env={"DATABASE_URL": dsn})
+    st.save()
+    run = FakeRun()
+    backups.dump(st, run=run)
+    cmd, kw = run.calls[0]
+    assert cmd[-2:] == ["-d", dsn] and "cwd" not in kw

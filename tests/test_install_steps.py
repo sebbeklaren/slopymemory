@@ -3,6 +3,7 @@ in this file: the one function that asks a server for a size is stubbed."""
 import json
 import pytest
 from slopymemory import install_steps as s
+from slopymemory import install_plan, platform_ops
 
 LOCK = '''
 [[package]]
@@ -11,6 +12,7 @@ version = "2.12.0+cpu"
 wheels = [
   { url = "https://download.pytorch.org/whl/cpu/torch-2.12.0%2Bcpu-cp313-cp313-manylinux_2_28_x86_64.whl", size = 200000000 },
   { url = "https://download.pytorch.org/whl/cpu/torch-2.12.0%2Bcpu-cp313-cp313-macosx_11_0_arm64.whl", size = 70000000 },
+  { url = "https://download.pytorch.org/whl/cpu/torch-2.12.0%2Bcpu-cp313-cp313-win_amd64.whl", size = 200000000 },
 ]
 [[package]]
 name = "tomli-w"
@@ -150,12 +152,12 @@ def test_cached_wheels_reads_uvs_cache_layout_and_says_when_it_cannot(tmp_path):
     assert s.cached_wheels(None, wheels) is None                       # `uv cache dir` did not answer: unknown, not "nothing"
     archive = cache / "archive-v0" / "abc"; archive.mkdir(parents=True)
     entry = cache / "wheels-v5" / "index" / "e1d1" / "torch"; entry.mkdir(parents=True)     # another index: one level deeper
-    (entry / "2.12.0+cpu-cp313-cp313-manylinux_2_28_x86_64").symlink_to(archive)
+    (entry / "2.12.0+cpu-cp313-cp313-manylinux_2_28_x86_64").symlink_to(archive, target_is_directory=True)
     (entry / "2.12.0+cpu-cp313-cp313-manylinux_2_28_x86_64.http").write_bytes(b"...torch-2.12.0+cpu-cp313-cp313-manylinux_2_28_x86_64.whl...")
     (entry / "2.12.0+cpu-cp313-cp313-macosx_11_0_arm64.msgpack").write_bytes(b"torch-2.12.0+cpu-cp313-cp313-macosx_11_0_arm64.whl")  # metadata only: never fetched
     assert s.cached_wheels(cache, wheels) == {"torch"}
     pypi = cache / "wheels-v5" / "pypi" / "tomli-w"; pypi.mkdir(parents=True)
-    (pypi / "1.2.0-527811ebca4593a1").symlink_to(tmp_path / "gone")           # uv hashes a long tag string; a dangling link is not a cached wheel
+    (pypi / "1.2.0-527811ebca4593a1").symlink_to(tmp_path / "gone", target_is_directory=True)           # uv hashes a long tag string; a dangling link is not a cached wheel
     (pypi / "1.2.0-527811ebca4593a1.http").write_bytes(b"tomli_w-1.2.0-py3-none-any.whl")
     assert s.cached_wheels(cache, wheels) == {"torch"}
     (tmp_path / "gone").mkdir()
@@ -204,6 +206,7 @@ def test_preflight_says_which_sizes_it_could_not_find_out(tmp_path, monkeypatch,
     assert "unknown size" in out and "torch" in out and "0 MB" in out
 
 
+@pytest.mark.linux_only                        # ss
 def test_preflight_refuses_without_ss_before_any_download_and_names_iproute2(tmp_path, monkeypatch, capsys):
     """Seen on a slim container: everything installed, then `slopymem stop` and the doctor's servers check had no
     `ss` to find the process on a store's port. The preflight says so before a byte is fetched."""
@@ -215,6 +218,7 @@ def test_preflight_refuses_without_ss_before_any_download_and_names_iproute2(tmp
     assert "ss" in out and "iproute2" in out and "SETUP.md#servers" in out and "download:" not in out
 
 
+@pytest.mark.linux_only                        # ss
 def test_check_tools_passes_when_ss_is_there(monkeypatch):
     monkeypatch.setattr(s.shutil, "which", lambda name: f"/usr/bin/{name}")
     ok, msg = s.check_tools()
@@ -452,3 +456,46 @@ def test_install_steps_imports_on_a_bare_interpreter():
             "import slopymemory.install_steps as m; print(m.preflight.__name__)")
     r = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, cwd=root)
     assert r.returncode == 0 and r.stdout.strip() == "preflight", r.stderr
+
+
+def test_preflight_on_windows_arm_stops_before_any_download_and_says_why(tmp_path, monkeypatch, capsys):
+    lock = tmp_path / "uv.lock"; lock.write_text(LOCK)
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", True)
+    monkeypatch.setattr(platform_ops.platform, "machine", lambda: "ARM64")
+    assert s.preflight(tmp_path / "venv", yes=True, lock=lock, cache=tmp_path / "empty-cache") == 1
+    out = capsys.readouterr().out
+    assert "ARM64" in out and "x64" in out and "download:" not in out
+
+
+def _windows_run(printed: str):
+    """`subprocess.run` as Windows answers a UTF-8 program: decoded with the ANSI code page unless an encoding is
+    given, and `stdout` None when that fails (the error dies in subprocess's reader thread)."""
+    def run(args, **kw):
+        try:
+            out = printed.encode("utf-8").decode(kw.get("encoding") or "cp1252", kw.get("errors") or "strict")
+        except UnicodeDecodeError:
+            out = None
+        return s.subprocess.CompletedProcess(args, 0, stdout=out, stderr="")
+    return run
+
+
+@pytest.mark.parametrize("name", ["Álvaro", "Łukasz"])          # UTF-8 bytes cp1252 has no letter for
+def test_uvs_paths_are_read_as_utf8_whatever_the_user_name(monkeypatch, name):
+    cache = rf"C:\Users\{name}\AppData\Local\uv\cache"
+    monkeypatch.setattr(s.subprocess, "run", _windows_run(cache + "\n"))
+    assert s.uv_cache_dir() == s.Path(cache)
+    assert s.find_python() == cache                           # any path uv prints
+
+
+def test_a_pythons_version_is_read_as_utf8_and_never_as_the_ansi_code_page(monkeypatch):
+    asked = []                                          # digits only: no text could show the difference
+    def run(args, **kw):
+        if args[0] == "uv":
+            raise OSError("no uv")
+        asked.append((kw.get("encoding"), kw.get("errors")))
+        return _windows_run("3 13\n")(args, **kw)
+    monkeypatch.setattr(s.subprocess, "run", run)
+    monkeypatch.setattr(s.shutil, "which", lambda n: "/x/" + n)
+    assert s.find_python() == "/x/python3.13"
+    assert install_plan._python_version("/x/python3.13") == (3, 13)
+    assert asked == [("utf-8", "replace")] * 2

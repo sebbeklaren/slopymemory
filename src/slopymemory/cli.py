@@ -11,7 +11,7 @@ import sys
 import tomllib
 from pathlib import Path
 import psycopg
-from . import embedded_pg, harness_memory as hm, install_steps, paths, server as srv
+from . import embedded_pg, harness_memory as hm, install_steps, paths, platform_ops, server as srv
 from . import checks, updates
 from .checks import run_all
 from .embedded_pg import EmbeddedPostgres
@@ -169,6 +169,11 @@ def cmd_list(a) -> int:
     return 0
 
 
+def _task_purposes(stores: list[Store]) -> list[str]:
+    """What this home's Scheduled Tasks (Windows) start for these stores."""
+    return [f"store-{st.name}" for st in stores] + (["postgres"] if any(st.postgres == "embedded" for st in stores) else [])
+
+
 def cmd_start(a) -> int:
     if (rc := _bad_name(a.store)) is not None:
         return rc
@@ -179,7 +184,11 @@ def cmd_start(a) -> int:
         srv.ensure_up(st)
     except srv.ServerNotUp as e:
         return fail(str(e))
-    print(f"{st.name} up on port {st.port}"); return 0
+    print(f"{st.name} up on port {st.port}")
+    for purpose in _task_purposes([st]):            # Windows: also when it was up already, and no start made them anew
+        if said := platform_ops.repair_task(paths.home(), purpose):
+            print(said)
+    return 0
 
 
 def cmd_stop(a) -> int:
@@ -235,9 +244,16 @@ def cmd_remove(a) -> int:
     except Exception as e:
         errors.append(f"rmtree: {e}")
     reg = Registry.load(); reg.links = [l for l in reg.links if l.store != st.name]; reg.save()
+    try:
+        if task := platform_ops.remove_task(paths.home(), f"store-{st.name}"):
+            print(f"removed the Scheduled Task {task}")
+    except (OSError, subprocess.SubprocessError) as e:
+        task_rc = fail(str(e))
+    else:
+        task_rc = 0
     if errors:
         return fail("state directory not fully removed: " + "; ".join(errors) + " — see SETUP.md#registry")
-    print(f"removed {st.name}"); return 0
+    print(f"removed {st.name}"); return task_rc
 
 
 def cmd_doctor(a) -> int:
@@ -326,6 +342,9 @@ def _clone_to_update(info: dict) -> Path:
 def cmd_update(a) -> int:
     if a.auto_run:
         return cmd_auto_run(a)
+    # turning something off and reading the notes stay possible; nothing that would fetch or promise an update
+    if not a.notes and "off" not in (a.check, a.auto_update) and (why := platform_ops.updates_unavailable()):
+        return fail(why)
     if a.check or a.auto_update:
         try:
             (updates.set_check if a.check else updates.set_auto)((a.check or a.auto_update) == "on")
@@ -352,13 +371,13 @@ def cmd_update(a) -> int:
         return fail(f"git pull --ff-only refused: {pull.stderr.strip()} — see SETUP.md#update")
     # What the pulled clone IS — the version its installer will install — never a tag it may not contain.
     try:
-        target = tomllib.loads((source / "pyproject.toml").read_text())["project"]["version"]
+        target = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
     except (OSError, KeyError, tomllib.TOMLDecodeError) as e:
         return fail(f"the pulled clone has no readable version in pyproject.toml ({e}) — see SETUP.md#update")
     if not updates.parse(target) or not updates.parse(old) or updates.parse(target) <= updates.parse(old):
         print(f"slopymemory {old} is already the newest")
         return 0
-    notes = _changes_between((source / "CHANGELOG.md").read_text(), old, target) if (source / "CHANGELOG.md").exists() else ""
+    notes = _changes_between((source / "CHANGELOG.md").read_text(encoding="utf-8"), old, target) if (source / "CHANGELOG.md").exists() else ""
     print(f"updating slopymemory {old} -> {target}\n\n{notes}\n")
     rc = run_installer(source, updates.install_flags())
     if rc != 0:
@@ -379,7 +398,7 @@ def _print_notes() -> int:
         return fail("there is no valid install record (~/.slopymemory/install.toml) to find the clone's CHANGELOG — "
                     "see SETUP.md#update")
     try:
-        changelog = (Path(info["source"]) / "CHANGELOG.md").read_text()
+        changelog = (Path(info["source"]) / "CHANGELOG.md").read_text(encoding="utf-8")
     except (OSError, ValueError) as e:
         return fail(f"cannot read the CHANGELOG of the clone at {info['source']}: {e} — see SETUP.md#update")
     r = updates.read_result()
@@ -436,7 +455,7 @@ def cmd_auto_run(a) -> int:
                 return 0
             old = updates.installed()
             paths.logs_dir().mkdir(parents=True, exist_ok=True)
-            with open(paths.logs_dir() / "update.log", "a") as log:
+            with open(paths.logs_dir() / "update.log", "a", encoding="utf-8", newline="\n") as log:
                 log.write(f"=== {dt.datetime.now(dt.timezone.utc).isoformat()} slopymem update --auto-run {old} -> {latest}\n")
                 log.flush()
                 result = {"from": old, "to": latest, "outcome": "ok", "reason": None, "offers_waiting": []}
@@ -511,7 +530,8 @@ def cmd_record_install(a) -> int:
 def read_memories(st: Store) -> list[tuple]:
     """Every memory of a store as (memory_id, created_at, text), read over the DSN the store's own server connects
     with (an adopted store names its own in [env]) — one SELECT, nothing else can be issued through this path."""
-    with psycopg.connect(st.server_env()["DATABASE_URL"], connect_timeout=10) as conn:
+    dsn = st.server_env()["DATABASE_URL"]
+    with psycopg.connect(dsn, connect_timeout=10, **platform_ops.pg_password(dsn)) as conn:
         conn.read_only = True                     # the session refuses a write too: "never deletes" is enforced, not promised
         with conn.cursor() as cur:
             cur.execute("SELECT memory_id, created_at, text FROM m3_memory ORDER BY created_at")
@@ -616,7 +636,7 @@ def cmd_link_command(a) -> int:
     """Put `slopymem` on PATH as a link in the user's bin folder (asks first). Never a failure: a no, a foreign
     `slopymem` or a blocked folder is said and the install goes on — the full path always works."""
     from . import command_link as cl
-    b, target = cl.bin_dir(), paths.venv_python().parent / "slopymem"
+    b, target = cl.bin_dir(), harnesses.command_path()
     declined = paths.home() / "command-link-declined"     # a no given to the installer, remembered across updates
     state = cl.state(b, target)
     if a.existing_only and state != "stale":         # the automatic update: only a link of ours is kept pointing right
@@ -637,10 +657,10 @@ def cmd_link_command(a) -> int:
     elif a.installer and declined.exists():
         print(f"slopymem not linked: you said no earlier (slopymem link-command asks again); the command is {target}")
         return 0
-    elif not confirm(f"replace the slopymem link in {b} (it points to {os.readlink(b / cl.NAME)}) with one to {target}?"
-                     if state == "stale" else f"put slopymem on your PATH: link {b / cl.NAME} -> {target}?", a.yes):
+    elif not confirm(f"replace the slopymem link in {b} (it points to {cl.points_to(cl.link(b))}) with one to {target}?"
+                     if state == "stale" else f"put slopymem on your PATH: link {cl.link(b)} -> {target}?", a.yes):
         if a.installer and paths.home().is_dir():
-            declined.write_text("no\n")          # every `slopymem update` re-runs the installer: ask once
+            declined.write_text("no\n", encoding="utf-8", newline="\n")          # every `slopymem update` re-runs the installer: ask once
         print(f"not linked; the command is {target}"); return 0
     else:
         declined.unlink(missing_ok=True)
@@ -650,7 +670,7 @@ def cmd_link_command(a) -> int:
             print(f"slopymem not linked: {e}; the command is {target}"); return 0
         print(f"slopymem linked in {b}")
     if not cl.on_path(b, os.environ.get("PATH", "")):
-        print(f'{b} is not on your PATH; add it in your shell\'s rc file: export PATH="{b}:$PATH"')
+        print(platform_ops.path_hint(b))
     return 0
 
 
@@ -762,7 +782,7 @@ def cmd_uninstall(a) -> int:
     offer_files = [(h, h.instructions_file()) for h in harnesses.KNOWN if h.instructions_file is not None
                    and harnesses.offer_line_state(h.instructions_file(), h.offer_line) != "absent"]
     from . import command_link as cl
-    link_bin, link_target = cl.bin_dir(), venv / "bin" / "slopymem"
+    link_bin, link_target = cl.bin_dir(), platform_ops.venv_program(venv, "slopymem")
     has_link = cl.state(link_bin, link_target) == "present"
     from .harnesses import claude_hook
     hook_files = [(h, h.session_hook()) for h in harnesses.KNOWN if h.session_hook is not None
@@ -784,7 +804,14 @@ def cmd_uninstall(a) -> int:
     codex_kept = (not hm_unreadable and hm_status.get("codex", "").startswith("unknown (")
                   and hm.has_record("codex"))
     names = ", ".join(st.name for st in stores) or "none"
-    if not home.exists() and not to_unregister and not offer_files and not hook_files and not has_link and not to_restore and not hm_unreadable and not codex_kept:
+    try:                                    # Windows: the tasks that start this home's servers; none on Linux
+        tasks, tasks_unreadable = platform_ops.list_tasks(home), None
+    except (OSError, subprocess.SubprocessError) as e:
+        tasks, tasks_unreadable = [], str(e)
+    task_purposes = _task_purposes(stores)
+    if pgdir.exists() and "postgres" not in task_purposes:
+        task_purposes.append("postgres")
+    if not home.exists() and not to_unregister and not offer_files and not hook_files and not has_link and not to_restore and not hm_unreadable and not codex_kept and not tasks:
         print(f"nothing to uninstall: {home} does not exist and no harness has the launcher registered"); return 0
     print("uninstall will remove:")
     if hm_unreadable:
@@ -796,16 +823,23 @@ def cmd_uninstall(a) -> int:
               f"restore by hand: codex features enable memories")
     if pgdir.exists():                      # its binaries live in the venv: a cluster left running would outlive them
         print("  (first: stop the embedded Postgres if it is running — its data is kept" + ("" if a.data else " unless --data") + ")")
+    if tasks:
+        print(f"  the Scheduled Tasks {', '.join(tasks)}")
+    elif tasks_unreadable:
+        print(f"  the Scheduled Tasks of this home: not listed ({tasks_unreadable}); removed if there: "
+              + (", ".join(platform_ops.task_name(home, p) for p in task_purposes) or "none known"))
     print(f"  the venv {venv}" + ("" if venv.exists() else " (not there)"))
     print("  harness registrations: " + (", ".join(h.name for h in to_unregister) or "none"))
     print("  the offer line in: " + (", ".join(str(f) for _, f in offer_files) or "none present"))
     for _, f in hook_files:
         print(f"  the session-start hook in {f}")
     if has_link:
-        print(f"  the command link {link_bin / cl.NAME}")
+        print(f"  the command link {cl.link(link_bin)}")
     print(f"  {logs} and {reg}")
     if a.data:
-        print(f"  --data: the databases of {len(stores)} store(s) ({names}), then {stores_dir} and {pgdir}")
+        secrets = [str(f) for f in (embedded_pg.port_file(pgdir), embedded_pg.passfile(pgdir)) if f.exists()]   # on TCP only
+        print(f"  --data: the databases of {len(stores)} store(s) ({names}), then {stores_dir} and {pgdir}"
+              + (f", with {' and '.join(secrets)}" if secrets else ""))
     else:
         print(f"  KEPT: {stores_dir} ({len(stores)} store(s): {names}) and {pgdir} — add --data to remove them too")
     if not confirm("remove these?", a.yes):
@@ -832,6 +866,7 @@ def cmd_uninstall(a) -> int:
             srv.stop(st)
         except RuntimeError as e:
             rc = fail(str(e))
+    platform_ops.sweep_requests(home)       # Windows: they hold environment values; before anything can end this early
     if a.data:
         for st in stores:
             pg = postgres(st.postgres)
@@ -848,13 +883,20 @@ def cmd_uninstall(a) -> int:
             # The uninstall ENDS here: pg_ctl and the postmaster binary live in the venv, and removing it under a
             # postmaster that did not stop leaves a cluster nobody can stop cleanly. Nothing after this point is
             # removed (the registrations, the logs, the registry, the venv); what was already done above is printed.
-            pg_ctl = (embedded_pg.BIN / "pg_ctl") if embedded_pg.BIN else venv / "lib" / "python3.13" / "site-packages" / "embedded_postgres" / "pginstall" / "bin" / "pg_ctl"
+            pg_ctl = (embedded_pg.BIN / "pg_ctl") if embedded_pg.BIN else platform_ops.site_packages(venv) / "embedded_postgres" / "pginstall" / "bin" / platform_ops.exe("pg_ctl")
             return fail(f"the embedded Postgres did not stop: {e}\n"
                         f"nothing more was removed — the venv is KEPT, pg_ctl lives in it. Stop the cluster by hand:\n"
                         f"  {pg_ctl} -D {pgdir} -m fast stop\n"
                         f"(or, if pg_ctl cannot: kill -TERM $(head -1 {pgdir / 'postmaster.pid'})), then run `slopymem uninstall` again")
+    if tasks or tasks_unreadable:           # nothing they started runs any more
+        try:
+            for name in platform_ops.remove_tasks(home, task_purposes):
+                print(f"removed the Scheduled Task {name}")
+        except (OSError, subprocess.SubprocessError) as e:
+            rc = fail(str(e))
     if a.data:
         rc |= _rmtree(stores_dir) | _rmtree(pgdir) | _rmtree(pgdir.with_name(pgdir.name + ".lock"))
+        rc |= _rmtree(embedded_pg.port_file(pgdir)) | _rmtree(embedded_pg.passfile(pgdir))   # on TCP (Windows) only
     for h in to_unregister:
         rc |= harnesses.unregister(h, lp)
     for h, f in offer_files:
@@ -872,10 +914,10 @@ def cmd_uninstall(a) -> int:
     if has_link:
         try:
             if cl.remove(link_bin, link_target):
-                print(f"removed the command link {link_bin / cl.NAME}")
+                print(f"removed the command link {cl.link(link_bin)}")
         except OSError as e:
-            rc = fail(f"the command link {link_bin / cl.NAME} could not be removed: {e}")
-    rc |= _rmtree(logs)
+            rc = fail(f"the command link {cl.link(link_bin)} could not be removed: {e}")
+    rc |= _rmtree(logs) | _rmtree(home / "run")     # run/: the Scheduled Tasks' start results (Windows)
     for mark in ("noticed", "command-link-declined", "update-result.json"):   # carried across an update, never across a reinstall
         rc |= _rmtree(home / mark)
     if reg.exists():

@@ -111,7 +111,7 @@ class LiveStore:
                 raise RuntimeError(
                     f"buffer WAL {wal} exists but mode=fixed never buffers — mode/state mismatch; "
                     "refusing to guess (inspect + remove or replay manually)")
-            with open(settings.m3_background_corpus_path) as f:
+            with open(settings.m3_background_corpus_path, encoding="utf-8") as f:
                 bg = [ln.strip() for ln in f if ln.strip() and not ln.startswith("#")]
             self.projector = self.fit_fn(self.embedder, bg)
             cs.save_projector(self.projector, settings.m3_projector_path)
@@ -142,7 +142,7 @@ class LiveStore:
         fit time (after the target's row is replayed in)."""
         path = Path(settings.m3_buffer_path)
         os.makedirs(path.parent, exist_ok=True)
-        with open(path, "a", encoding="utf-8") as f:
+        with open(path, "a", encoding="utf-8", newline="\n") as f:
             f.write(json.dumps({"memory_id": mid, "text": text, "session_key": session_key,
                                 "scope": scope, "now": now.isoformat(), "thread": thread,
                                 "facets": facets, "save_concepts": save_concepts,

@@ -38,7 +38,7 @@ Step 3, in full — two paths, verified either way with a scratch database:
 - **Embedded Postgres** (used when the system one can't provision, or when asked for). A PostgreSQL + pgvector
   build from the `embedded-postgres` wheel, about 15 MB, living entirely under `~/.slopymemory/pg`, started on
   demand, reachable only over its own unix socket — nothing on the network, nothing shared with any system
-  Postgres.
+  Postgres. (Linux; on Windows it is a password on `127.0.0.1`, see "Windows".)
 
 `slopymem uninstall` lists what it will remove — the venv (stopping the embedded Postgres first, whose binaries
 live there; its data stays), the registrations (each harness's own remove command, on the entry whose command is
@@ -46,6 +46,86 @@ our launcher — whatever it is named; a foreign entry called `memory` is never 
 present), the logs, the registry — and asks twice. The stores and the embedded Postgres are **kept** unless `--data`, which drops every store's
 database through its own backend and deletes `stores/` and `pg/` after a third question that lists the store
 names and is never answered by `--yes`. `--yes` without `--data` is refused: the data left behind must be seen.
+
+## Windows
+
+**Supported:** Claude Code (2.1.139 or later) on Windows 10/11 x64, with Windows PowerShell 5.1 or PowerShell 7. No
+admin rights and no Git. Everything lands under `%USERPROFILE%\.slopymemory` (or `SLOPYMEM_HOME`), except the
+`slopymem.cmd` command file, the edits to your harness's own config (the MCP registration, the session-start hook and
+the offer line), the model in the shared Hugging Face cache, uv's package cache, and uv and Python 3.13 when they were
+missing.
+
+In PowerShell (the README's "Windows" section has these lines with the URL filled in):
+
+```powershell
+irm <raw URL of install.ps1 at the release tag> | iex
+& ([scriptblock]::Create((irm <raw URL of install.ps1 at the release tag>))) -Yes
+powershell -ExecutionPolicy Bypass -File install.ps1 -Yes
+```
+
+The first line is for a person (it asks); the second and third are for an agent, without and with a downloaded file.
+`-Plan -Json` in either of those changes nothing. The flags are listed in the first lines of `install.ps1`. The script
+changes neither your PATH nor the machine's, and no execution policy.
+
+**The `slopymem` command** is `%USERPROFILE%\.local\bin\slopymem.cmd` (under `%XDG_BIN_HOME%` when that is set). It
+works by name only when that folder is on your PATH, and the install does not add it. To add it: Settings, "Edit
+environment variables for your account", Path, New, `%USERPROFILE%\.local\bin`, then open a new terminal. Without it,
+run `%USERPROFILE%\.slopymemory\venv\Scripts\slopymem.exe`. The Linux paths elsewhere in this file read here as:
+`~` is `%USERPROFILE%`, and the venv's programs are in `venv\Scripts`, not `venv/bin`.
+
+**Claude Code older than 2.1.139** does not run the session-start hook as written: every session start reports a failed
+hook. `slopymem doctor` warns; update with `claude update`.
+
+**Not yet:**
+
+- **Codex on Windows** comes in a later release. The installer does not register it, and `slopymem doctor` notes it
+  without failing.
+- **Automatic updates**, the daily version check and `slopymem update`, which answers that they come in a later
+  release. To move to a newer release: close your harness
+  sessions, `slopymem stop <name>` each store, and run that release's `install.ps1`. A second run keeps the stores. This has not been tried from one release to
+  the next.
+- **A finished uninstall.** `slopymem uninstall` is not finished for Windows and has not been tried on a real install. It leaves the code folder
+  `%USERPROFILE%\.slopymemory\src`, and it may report files in `venv` that it could not remove, since it runs from
+  there. Delete `src` and `venv` by hand afterwards. Do not delete the whole folder unless you also want your memories
+  gone: without `--data` the stores, `pg`, `pg-password` and `pg-port` are kept, as on Linux.
+
+**Servers that outlive the session.** On Windows a store's server and the embedded Postgres are started by per-user
+Scheduled Tasks, so they keep running when the session that started them ends. They are in the Task Scheduler folder
+`\slopymemory\`, one per store and one for Postgres, named after a tag of the home's path. They run as you, only while
+you are logged on, with no password kept, no admin rights and no console window. Each is made (or updated) when its
+server starts. `slopymem doctor` warns when one is missing or broken, and `slopymem start <store>` makes it again (the
+store's and Postgres's), also while they run, without restarting them. `slopymem remove <store>` removes that store's
+task, uninstall all of them. If a task cannot be used, the server is started directly and the log says why: a store's in
+`logs\<store>.log`, Postgres's in `pg\log`, both in the home. It may then end with the session, and starts again at the
+next one (Postgres recovers; committed saves are kept). The usual cause is a login over SSH alone: such a task runs only
+while you are logged on at the desktop.
+
+On Windows a server gets only part of your environment, because its task is handed it in a file (yours alone, deleted as
+soon as it is read); a direct start passes the same part. It is the system's variables, proxy and certificate settings, and those of slopymemory (`AM_`,
+`SLOPYMEM_`), Postgres (`PG`), Python, the model cache (`HF_`) and the numeric libraries. API keys stay
+out, also when such a name holds TOKEN, KEY, SECRET, PASSWORD or PASSPHRASE (libpq's `PGPASSWORD` and `PGSSLKEY` are passed).
+To pass on more, name them in `SLOPYMEM_SERVER_ENV`, separated by commas, or set them in the store's `store.toml`
+under `[env]`.
+
+A home you moved or deleted by hand leaves its tasks behind. They do nothing, since nothing runs them; delete them in the
+Task Scheduler, or with `schtasks /Delete /TN "\slopymemory\<name>" /F`.
+
+**Stopping.** On Windows a store is stopped at once; a save in progress is finished on the next start.
+
+**Long paths.** With `LongPathsEnabled` off (the Windows default), the install stops at its plan when one of the folders
+it fills has too long a path: the venv (at most 95 characters; move it with `SLOPYMEM_HOME`, e.g.
+`$env:SLOPYMEM_HOME = 'C:\slopymemory'`), uv's cache (at most 77; `UV_CACHE_DIR`) or the Hugging Face folder (at most 67;
+`HF_HOME`). The plan names the folder. Or have `LongPathsEnabled = 1` set under
+`HKLM\SYSTEM\CurrentControlSet\Control\FileSystem`, which needs admin rights. The default folders are well within the
+limits for an ordinary user name.
+
+**Who can reach a store.** The embedded Postgres listens on `127.0.0.1` only and takes a generated password
+(`scram-sha-256`), kept in `pg-password` in the home. Before that file is written, the home folder is cut off from the
+permissions of the folders above it and given to your account. Under your user profile, SYSTEM and Administrators keep
+access, as on any profile folder. A store's own server port asks for no password (on Linux too): any program on the
+same machine can talk to it. A per-install token comes in a later release. If another program holds a store's port,
+`slopymem stop` answers that the port "is not this store's server" and leaves that program alone; this includes another
+user's program.
 
 ## The pieces
 
@@ -58,7 +138,8 @@ names and is never answered by `--yes`. `--yes` without `--data` is refused: the
 - **a store** — one project's memory: a Postgres database and a state directory `~/.slopymemory/stores/<name>/`.
   The database is on the **system** Postgres (peer auth) or on the **embedded** one — a PostgreSQL 18 + pgvector
   cluster from the `embedded-postgres` wheel under `~/.slopymemory/pg`, started on demand before the store's server,
-  reachable only over its unix socket (no TCP port), log at `~/.slopymemory/pg/log`. `store.toml` says which
+  reachable only over its unix socket (no TCP port; on Windows `127.0.0.1` with a password, see "Windows"), log at
+  `~/.slopymemory/pg/log`. `store.toml` says which
   (`postgres = "system" | "embedded"`); `slopymem init --postgres …` chooses for a new store.
 - **the registry** — `~/.slopymemory/registry.toml`: directory prefix → store name. Longest prefix wins.
 - **the server** — one process per store, on `127.0.0.1:<port>` (`store.toml`), log at `~/.slopymemory/logs/<name>.log`.

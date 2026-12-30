@@ -1,4 +1,4 @@
-import asyncio, os, sys
+import asyncio, os, shlex, sys
 from pathlib import Path
 import pytest
 import mcp.types as types
@@ -7,13 +7,14 @@ from mcp.client.stdio import stdio_client
 from slopymemory.registry import Registry
 from slopymemory.store import Store
 from slopymemory import server
+from portable import assert_outlives_the_session, task_gap
 
 FAKE = str(Path(__file__).parent / "fake_mcp_server.py")
 
 
 def launcher_params(cwd: Path, tmp_home: Path, **extra_env) -> StdioServerParameters:
     env = {**os.environ, "SLOPYMEM_HOME": str(tmp_home), "SLOPYMEM_CWD": str(cwd),
-           "SLOPYMEM_SERVER_CMD": f"{sys.executable} {FAKE}", **extra_env}
+           "SLOPYMEM_SERVER_CMD": shlex.join([sys.executable, FAKE]), **extra_env}
     return StdioServerParameters(command=sys.executable, args=["-m", "slopymemory.launcher"], env=env)
 
 
@@ -34,12 +35,12 @@ async def test_bridges_to_the_stores_server_starting_it_on_demand(tmp_home, tmp_
                     assert names == ["memory_ping", "memory_slow", "memory_session"]
                     res = await s.call_tool("memory_ping", {"text": "hi"})
                     assert res.content[0].text == "pong:hi"
-        assert server.probe(free_port), "the server outlives the session"
         # The env-driven fakes this test relies on are production code paths; a launcher running with
         # any of them set must say so on stderr, once, so a stray variable in a user's shell is never silent.
         hook_lines = [l for l in errlog.read_text().splitlines() if "TEST HOOK active" in l]
         assert len(hook_lines) == 1 and "SLOPYMEM_CWD" in hook_lines[0] and "SLOPYMEM_SERVER_CMD" in hook_lines[0]
         assert "SLOPYMEM_FAKE_PG" not in hook_lines[0]
+        assert_outlives_the_session(server.probe(free_port), Store.load("repo").log_file())
     finally:
         server.stop(Store.load("repo"))
 
@@ -296,7 +297,8 @@ async def test_a_server_that_exits_at_once_is_reported_through_the_tools_at_once
     repo = tmp_path / "repo"; repo.mkdir()
     Store(name="repo", dialect="coding", port=free_port, database="x", postgres="system").save()
     r = Registry.load(); r.link(repo, "repo"); r.save()
-    params = launcher_params(repo, tmp_home, SLOPYMEM_SERVER_CMD=f"{sys.executable} -c \"import sys; print('FATAL: no such database'); sys.exit(3)\"")
+    params = launcher_params(repo, tmp_home, SLOPYMEM_SERVER_CMD=shlex.join(
+        [sys.executable, "-c", "import sys; print('FATAL: no such database'); sys.exit(3)"]))
     t0 = time.monotonic()
     async with stdio_client(params) as (rd, wr):
         async with ClientSession(rd, wr) as s:
@@ -375,8 +377,8 @@ async def test_a_server_crashed_under_the_session_is_restarted_and_reconnected_o
                     res = await asyncio.wait_for(s.call_tool("memory_ping", {"text": "two"}), 30)
                     assert not res.is_error, res.content[0].text
                     assert res.content[0].text == "pong:two"
-        assert server.probe(store.port), "the reconnect started the server again"
         assert len(_reconnect_lines(errlog)) == 1, errlog.read_text()
+        assert_outlives_the_session(server.probe(store.port), store.log_file())     # the reconnect started it again
     finally:
         server.stop(store)
 
@@ -581,7 +583,7 @@ def test_a_long_init_description_is_cut_to_the_cap_with_a_mark_not_silently():
 async def test_the_launcher_hashes_files_relative_to_the_project_root(tmp_home, tmp_path, free_port):
     import hashlib, json
     repo, store = _linked_store(tmp_path, free_port)
-    (repo / "src").mkdir(); (repo / "src" / "a.py").write_text("print(1)\n")
+    (repo / "src").mkdir(); (repo / "src" / "a.py").write_bytes(b"print(1)\n")          # the hash is of the bytes: no CRLF on Windows
     try:
         async with stdio_client(launcher_params(repo / "src", tmp_home, FAKE_MCP_FILES="new")) as (rd, wr):
             async with ClientSession(rd, wr) as s:
@@ -697,7 +699,7 @@ async def test_a_store_restarted_onto_new_code_takes_files_without_another_resta
 
 def project_params(project: str, start: Path, tmp_home: Path, **extra_env) -> StdioServerParameters:
     env = {k: v for k, v in os.environ.items() if k != "SLOPYMEM_CWD"}
-    env.update({"SLOPYMEM_HOME": str(tmp_home), "SLOPYMEM_SERVER_CMD": f"{sys.executable} {FAKE}", **extra_env})
+    env.update({"SLOPYMEM_HOME": str(tmp_home), "SLOPYMEM_SERVER_CMD": shlex.join([sys.executable, FAKE]), **extra_env})
     return StdioServerParameters(command=sys.executable, args=["-m", "slopymemory.launcher", "--project", project],
                                  env=env, cwd=str(start))
 
@@ -805,6 +807,7 @@ async def _one_session(folder: Path, tmp_home: Path) -> None:
             await s.initialize()
 
 
+@task_gap("automatic updates on Windows are a later plan; the fake slopymem here is a shell script")
 async def test_a_session_starts_one_automatic_run_only_when_it_is_on_and_a_newer_release_is_known(tmp_home,
                                                                                                     tmp_path):
     import json, time
@@ -891,6 +894,7 @@ async def test_the_run_waits_off_the_event_loop_says_a_timeout_and_spawns_at_sta
 
 
 
+@task_gap("automatic updates on Windows are a later plan; the fake slopymem here is a shell script")
 def test_a_harness_that_signals_its_server_at_session_end_still_got_its_one_automatic_run(tmp_home, tmp_path):
     """Claude Code ends a session with SIGINT, SIGTERM 0.1 s later, then a kill: nothing at exit is reached."""
     import json, signal, subprocess, time

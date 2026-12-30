@@ -1407,7 +1407,7 @@ wheels = [
 
 [[package]]
 name = "slopymemory"
-version = "0.6.11"
+version = "0.7.0"
 source = { editable = "." }
 dependencies = [
     { name = "einops" },
@@ -1416,6 +1416,7 @@ dependencies = [
     { name = "mcp" },
     { name = "numpy" },
     { name = "pgvector" },
+    { name = "psutil", marker = "sys_platform == 'win32'" },
     { name = "psycopg", extra = ["binary"] },
     { name = "pyyaml" },
     { name = "scipy" },
@@ -1441,6 +1442,7 @@ requires-dist = [
     { name = "mcp", specifier = ">=2.2,<2.3" },
     { name = "numpy", specifier = ">=2.0" },
     { name = "pgvector", specifier = ">=0.4,<0.5" },
+    { name = "psutil", marker = "sys_platform == 'win32'", specifier = ">=7" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.24" },

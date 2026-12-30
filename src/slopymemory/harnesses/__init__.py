@@ -7,7 +7,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
-from .. import SERVER_NAME, paths
+from .. import SERVER_NAME, paths, platform_ops
 
 LEGACY_NAME = "memory"      # what installs before the distinct name registered the launcher as
 
@@ -34,7 +34,7 @@ def offer_line_state(f: Path, line: str) -> str:
     """'present' (this exact line is there), 'stale' (a line with the same prefix but other text), 'absent'."""
     if not f.exists():
         return "absent"
-    for existing in f.read_text().splitlines():
+    for existing in f.read_text(encoding="utf-8").splitlines():
         if existing.strip().startswith(OUR_PREFIXES):
             return "present" if existing.strip() == line else "stale"
     return "absent"
@@ -52,15 +52,15 @@ def ensure_offer_line(f: Path, line: str) -> str:
         # and leave the repo copy on the old line. The target keeps its mode, exactly, through the write.
         target = f.resolve()
         mode = target.stat().st_mode & 0o7777
-        lines = target.read_text().split("\n")
+        lines = paths.read_keeping_crlf(target).split("\n")
         for i, existing in enumerate(lines):
             if existing.strip().startswith(OUR_PREFIXES):
-                lines[i] = line
+                lines[i] = line + ("\r" if existing.endswith("\r") else "")
                 break
         paths.write_atomic_with_mode(target, "\n".join(lines), mode)
         return "replaced"
     f.parent.mkdir(parents=True, exist_ok=True)
-    with open(f, "a") as fh:
+    with open(f, "a", encoding="utf-8", newline=paths.line_ending(f)) as fh:
         fh.write(f"\n# slopymemory\n{line}\n")
     return "appended"
 
@@ -73,7 +73,7 @@ def remove_offer_line(f: Path) -> bool:
         return False
     target = f.resolve()
     mode = target.stat().st_mode & 0o7777
-    lines = target.read_text().split("\n")
+    lines = paths.read_keeping_crlf(target).split("\n")
     for i, existing in enumerate(lines):
         if existing.strip().startswith(OUR_PREFIXES):
             start = i
@@ -93,7 +93,7 @@ def read_config(path: Path, parse: Callable[[str], dict]) -> dict | None:
     if not path.exists():
         return None
     try:
-        return parse(path.read_text())
+        return parse(path.read_text(encoding="utf-8"))
     except Exception as e:
         print(f"{path}: unreadable ({e}) — see SETUP.md#harnesses", file=sys.stderr)
         return None
@@ -143,16 +143,39 @@ class Harness:
     # The settings file that takes a session-start hook (Claude Code's settings.json), or None: the hook tells the
     # USER when a session starts in a folder without a store — not only the agent (see session_notice).
     session_hook: Callable[[], Path] | None = None
+    # (warn, text) about the installed harness's version, or None: said at the hook step and by the doctor
+    version_note: Callable[[], tuple[bool, str] | None] | None = None
+    # Why this harness is not supported on this system, or None: the installer then does not register it, and the
+    # doctor notes it instead of failing. An entry the user made by hand is treated as any other.
+    unsupported: Callable[[], str | None] | None = None
+
+
+def not_offered(h: "Harness", launcher: str) -> str | None:
+    """The one line said instead of registering `h`, or None when it is registered as usual."""
+    why = h.unsupported() if h.unsupported is not None else None
+    return f"{why}; not registered" if why and not h.registered(launcher) else None
 
 
 def launcher_path() -> str:
-    return str(paths.venv_python().parent / "slopymem-mcp")
+    return str(paths.venv_python().parent / platform_ops.exe("slopymem-mcp"))
+
+
+def command_path() -> Path:
+    """The venv's own `slopymem`."""
+    return paths.venv_python().parent / platform_ops.exe("slopymem")
 
 
 def hook_command() -> str:
     """The session-start hook's command: the venv's own `slopymem`, so it never depends on PATH."""
     from . import claude_hook
-    return claude_hook.command(str(paths.venv_python().parent / "slopymem"))
+    return claude_hook.command(str(command_path()))
+
+
+def _run(cmd: list[str]) -> None:
+    """A harness's own command. OSError when it cannot be run as written (see platform_ops.batch_unsafe)."""
+    if why := platform_ops.batch_unsafe(cmd):
+        raise OSError(why)
+    subprocess.run(cmd, check=True)
 
 
 def _waiting(what: str, h: "Harness") -> None:
@@ -166,6 +189,8 @@ def _hook_step(h: "Harness", yes: bool, confirm, existing_only: bool = False) ->
     from . import claude_hook
     if h.session_hook is None:
         return 0, False
+    if h.version_note is not None and (note := h.version_note()):
+        print(f"{h.name}: {'WARNING: ' if note[0] else 'note: '}{note[1]}")
     f, cmd = h.session_hook(), hook_command()
     try:
         state = claude_hook.state(f, cmd)
@@ -215,12 +240,18 @@ def status() -> "Finding":
     from ..checks import Finding     # lazy: checks imports this module's status() at its top; this breaks the cycle
     from .. import harness_memory as hm
     from ..cli import _hm_reason     # strips a HarnessMemoryError's own trailing anchor so it is never doubled
-    rows, bad = list(config_warnings()), False
+    rows, bad, warn = list(config_warnings()), False, False
     lp = launcher_path()
     for h in detected():
+        if line := not_offered(h, lp):
+            rows.append(f"{h.name}: {line}")
+            continue
         ok = h.registered(lp)
         bad |= not ok
         rows.append(f"{h.name}: {'registered' if ok else 'NOT registered'}")
+        if h.version_note is not None and (note := h.version_note()):
+            warn |= note[0]
+            rows.append(note[1])
     try:
         hm_status = hm.status()
     except (hm.HarnessMemoryError, OSError) as e:
@@ -232,7 +263,7 @@ def status() -> "Finding":
             elif v == "on (changed since slopymemory switched it off)":
                 rows.append(f"{k} file memory: switched back on since slopymemory turned it off "
                             "(slopymem harness-memory on clears the record)")
-    return Finding(not bad, "; ".join(rows) or "no known harness detected")
+    return Finding(not bad, "; ".join(rows) or "no known harness detected", warn=warn)
 
 
 def _register_one(h: Harness, lp: str, yes: bool, confirm, existing_only: bool = False) -> tuple[int, bool]:
@@ -265,9 +296,10 @@ def _register_one(h: Harness, lp: str, yes: bool, confirm, existing_only: bool =
     if not confirm("run it?", yes):
         return 1, False
     try:
-        subprocess.run(cmd, check=True)
-    except (subprocess.CalledProcessError, FileNotFoundError) as e:
-        print(f"{h.name}: registration failed: {e} — see SETUP.md#harnesses", file=sys.stderr)
+        _run(cmd)
+    except (subprocess.CalledProcessError, OSError) as e:
+        by_hand = f"; by hand: {h.config_hint}" if platform_ops.batch_unsafe(cmd) else ""
+        print(f"{h.name}: registration failed: {e}{by_hand} — see SETUP.md#harnesses", file=sys.stderr)
         return 1, False
     step_rc = 0
     if h.instructions_file:
@@ -312,13 +344,13 @@ def _rename_step(h: Harness, lp: str, yes: bool, confirm) -> tuple[bool, bool]:
         return False, False
     add, remove = h.register_cmd(lp), h.unregister_cmd(old)
     try:
-        subprocess.run(add, check=True)
-    except (subprocess.CalledProcessError, FileNotFoundError) as e:
+        _run(add)
+    except (subprocess.CalledProcessError, OSError) as e:
         print(f"{h.name}: adding {SERVER_NAME!r} failed: {e}; still registered as {old!r} — see SETUP.md#harnesses", file=sys.stderr)
         return True, False
     try:
-        subprocess.run(remove, check=True)
-    except (subprocess.CalledProcessError, FileNotFoundError) as e:
+        _run(remove)
+    except (subprocess.CalledProcessError, OSError) as e:
         print(f"{h.name}: registered as {SERVER_NAME!r}, but removing {old!r} failed: {e}; both names now run the launcher — "
               f"remove the old one with: {' '.join(remove)} — see SETUP.md#harnesses", file=sys.stderr)
         return True, True
@@ -440,7 +472,7 @@ def summary() -> list[str]:
                           "slopymem harness-memory off")
 
     from .. import command_link as cl
-    if cl.state(cl.bin_dir(), paths.venv_python().parent / "slopymem") == "present":
+    if cl.state(cl.bin_dir(), command_path()) == "present":
         lines.append(f"  The command: slopymem (linked in {cl.bin_dir()})")
     lines.append("  To undo everything: slopymem uninstall  (your harness memory comes back exactly as it was)")
     lines.append("  A project gets memory the first time you accept the agent's offer, or with: slopymem init")
@@ -467,6 +499,9 @@ def register_detected(yes: bool, print_summary: bool = True, existing_only: bool
     rc = 0
     changed = False
     for h in found:
+        if line := not_offered(h, lp):
+            print(f"{h.name}: {line}")
+            continue
         step_rc, step_changed = _register_one(h, lp, yes, confirm, existing_only)
         rc |= step_rc; changed |= step_changed
     if changed and print_summary:
@@ -488,8 +523,8 @@ def unregister(h: Harness, launcher: str) -> int:
     cmd = h.unregister_cmd(name)
     print(f"{h.name}: {' '.join(cmd)}")
     try:
-        subprocess.run(cmd, check=True)
-    except (subprocess.CalledProcessError, FileNotFoundError) as e:
+        _run(cmd)
+    except (subprocess.CalledProcessError, OSError) as e:
         print(f"{h.name}: unregistering failed: {e} — see SETUP.md#harnesses", file=sys.stderr)
         return 1
     return 0

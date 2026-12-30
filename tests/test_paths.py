@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 import pytest
 from slopymemory import paths
+from portable import mode_is
 
 
 def test_home_follows_env(tmp_home):
@@ -66,7 +67,7 @@ def test_write_atomic_with_mode_keeps_the_exact_mode_under_a_widening_umask(tmp_
             target.write_text("before")
             target.chmod(mode)
             paths.write_atomic_with_mode(target, "after", mode)
-            assert stat.S_IMODE(target.stat().st_mode) == mode
+            assert mode_is(target, mode)
             assert target.read_text() == "after"
             assert not target.with_name(target.name + ".tmp").exists()
     finally:
@@ -84,7 +85,7 @@ def test_write_atomic_with_mode_ignores_a_stale_tmp_files_own_mode(tmp_path):
     tmp.chmod(0o644)
 
     paths.write_atomic_with_mode(target, "after", 0o600)
-    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    assert mode_is(target, 0o600)
     assert target.read_text() == "after"
     assert not tmp.exists()
 
@@ -95,7 +96,7 @@ def test_write_atomic_with_mode_with_none_gets_the_ordinary_new_file_default(tmp
         target = tmp_path / "new"
         paths.write_atomic_with_mode(target, "hello", None)
         assert target.read_text() == "hello"
-        assert stat.S_IMODE(target.stat().st_mode) == 0o644     # 0o666 & ~umask, same as write_atomic
+        assert mode_is(target, 0o644)     # 0o666 & ~umask, same as write_atomic
     finally:
         os.umask(old)
 
@@ -111,7 +112,7 @@ def test_write_atomic_with_mode_removes_the_temp_file_and_leaves_the_target_unto
     with pytest.raises(OSError):
         paths.write_atomic_with_mode(target, "after", 0o600, replace=boom)
     assert target.read_text() == "before"
-    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    assert mode_is(target, 0o600)
     assert not target.with_name(target.name + ".tmp").exists()
 
 

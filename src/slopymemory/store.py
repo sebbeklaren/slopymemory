@@ -66,7 +66,7 @@ class Store:
     def load(cls, name: str) -> "Store":
         f = cls.dir_of(name) / "store.toml"
         try:
-            d = tomllib.loads(f.read_text())
+            d = tomllib.loads(f.read_text(encoding="utf-8"))
             st = cls(name=d["name"], dialect=d["dialect"], port=int(d["port"]), database=d["database"],
                      postgres=d["postgres"], env=dict(d.get("env", {})), created=d["created"])
         except tomllib.TOMLDecodeError as e:
@@ -140,11 +140,23 @@ def _bound(port: int) -> bool:
         return s.connect_ex(("127.0.0.1", port)) == 0
 
 
-def allocate_port(taken: set[int]) -> int:
-    for p in PORT_RANGE:
+def allocate_port(taken: set[int], *, from_top: bool = False) -> int:
+    """The first free port of PORT_RANGE not in `taken`. Stores count up; the embedded Postgres's TCP port, the one
+    other taker, counts down from the top (`from_top`), so a store planned but not yet saved never gets its port."""
+    for p in (reversed(PORT_RANGE) if from_top else PORT_RANGE):
         if p not in taken and not _bound(p):
             return p
     raise RuntimeError("no free port in 8780-8899; see SETUP.md#registry")
+
+
+def reserved_ports() -> set[int]:
+    """Ports in PORT_RANGE no store may take: the embedded Postgres's, where it listens on TCP (Windows), as recorded
+    beside its data dir. Empty on the unix socket, which records none."""
+    # The file is `embedded_pg.port_file(...)`, spelled out here: embedded_pg imports provision, which imports this module.
+    try:
+        return {int(paths.embedded_pg_dir().with_name("pg-port").read_text(encoding="utf-8").strip())}
+    except (OSError, ValueError):
+        return set()
 
 
 def collisions(new: Store, others: list[Store]) -> list[str]:

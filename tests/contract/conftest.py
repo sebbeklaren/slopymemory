@@ -2,7 +2,6 @@
 it. Claude Code honours CLAUDE_CONFIG_DIR over HOME and Codex honours CODEX_HOME; the launcher a harness starts for
 its health check finds its slopymemory home from SLOPYMEM_HOME. All of them are pointed inside the throwaway home."""
 import os
-import pwd
 import sys
 from pathlib import Path
 
@@ -10,6 +9,7 @@ import pytest
 
 
 def _real_home() -> Path:
+    import pwd                                   # Unix only; the tests that reach here are marked linux_only
     return Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
 
 

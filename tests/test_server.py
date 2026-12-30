@@ -1,6 +1,6 @@
-import os, sys, time, threading
+import contextlib, os, sys, time, threading
 import pytest
-from slopymemory import server
+from slopymemory import platform_ops, server
 from slopymemory.store import Store
 
 
@@ -89,6 +89,7 @@ def test_ensure_up_reports_a_server_that_exits_at_once_with_its_log_tail(tmp_hom
     assert "exited with code 3" in msg and "FATAL: no such database" in msg and "dies" in msg and "SETUP.md#servers" in msg
 
 
+@pytest.mark.linux_only                        # ss
 def test_pid_on_port_names_a_missing_ss(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
     with pytest.raises(RuntimeError) as e:
@@ -107,11 +108,14 @@ def test_stop_refuses_a_process_that_is_not_this_stores_server(tmp_home, free_po
         for _ in range(50):
             if server.pid_on_port(free_port): break
             time.sleep(0.1)
+        owner = server.pid_on_port(free_port)     # not p.pid on Windows: a venv's python.exe starts the real one
         with pytest.raises(RuntimeError) as e:
             server.stop(st)
-        assert "not this store's server" in str(e.value) and str(p.pid) in str(e.value) and "SETUP.md#servers" in str(e.value)
+        assert "not this store's server" in str(e.value) and f"pid {owner}," in str(e.value) and "SETUP.md#servers" in str(e.value)
         assert p.poll() is None, "the foreign process must not have been signalled"
     finally:
+        with contextlib.suppress(ProcessLookupError, TypeError):
+            platform_ops.stop_process(server.pid_on_port(free_port))
         p.send_signal(signal.SIGTERM); p.wait(5)
 
 
@@ -134,11 +138,22 @@ def test_stop_raises_when_the_server_ignores_sigterm_so_remove_cannot_drop_a_liv
     monkeypatch.setattr(server, "_owns", lambda pid, store: True)
     monkeypatch.setattr(server, "probe", lambda port: True)                 # never goes down
     sent = []
-    monkeypatch.setattr(server.os, "kill", lambda pid, sig: sent.append((pid, sig)))
+    monkeypatch.setattr(server.platform_ops, "stop_process", sent.append)    # SIGTERM or TerminateProcess: test_platform_ops
     with pytest.raises(RuntimeError) as e:
         server.stop(st, wait_s=0.3)
-    assert sent == [(4242, server.signal.SIGTERM)]
+    assert sent == [4242]
     assert "did not exit" in str(e.value) and "4242" in str(e.value) and "SETUP.md#servers" in str(e.value)
+
+
+def test_stop_reads_a_server_that_ended_while_being_looked_at_as_not_running(tmp_home, free_port, monkeypatch):
+    """Windows: the port table names a process that is being ended; by the time its command line is read it is
+    gone. Nothing is running, so nothing is signalled and nothing is refused."""
+    st = Store(name="gone", dialect="coding", port=free_port, database="g", postgres="system"); st.save()
+    monkeypatch.setattr(server, "pid_on_port", lambda port: 4242)
+    monkeypatch.setattr(server, "_owns", lambda pid, store: False)
+    monkeypatch.setattr(server.platform_ops, "ended", lambda pid: True)
+    monkeypatch.setattr(server.platform_ops, "stop_process", lambda pid: pytest.fail("signalled"))
+    assert server.stop(st) is False
 
 
 def _http_fake(tmp_home):
@@ -207,3 +222,24 @@ def test_ensure_up_leaves_the_embedded_postgres_alone_for_a_system_store(tmp_hom
 @pytest.fixture(autouse=True)
 def _backup_step_passes(fake_pg_dump):
     """These tests start stores that have no real database; the backup before a first start is not their subject."""
+
+
+def test_spawn_detached_starts_the_server_outside_the_session_by_the_store_s_task(tmp_home, free_port, monkeypatch):
+    """Windows starts it through the store's Scheduled Task (platform_ops.popen_outside_session); the server's
+    command, env, folder and log are what they were, and its port and the start deadline go with it."""
+    st = Store(name="s", dialect="coding", port=free_port, database="s_db", postgres="system"); st.save()
+    seen = []
+
+    class Started:
+        pid, returncode = 99, None
+        def poll(self): return None
+
+    monkeypatch.setattr(platform_ops, "popen_outside_session",
+                        lambda home, purpose, args, **kw: (seen.append((home, purpose, args, kw)), Started())[1])
+    p = server.spawn_detached(st)
+    (home, purpose, args, kw), = seen
+    assert home == tmp_home and purpose == "store-s" and args == server.server_command(st)
+    assert kw["cwd"] == st.path() and kw["log"] == st.log_file()
+    assert kw["env"]["AM_MCP_PORT"] == str(free_port) and kw["ready_port"] == free_port
+    assert kw["wait_s"] == server.DEADLINE_S and p.pid == 99
+    assert set(kw["keep_env"]) == set(st.server_env())               # the store's own settings, whatever their names

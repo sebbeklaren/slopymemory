@@ -11,7 +11,7 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
-from . import embedded_pg, install_steps, paths, server as srv
+from . import embedded_pg, install_steps, paths, platform_ops, server as srv
 from .embedded_pg import EmbeddedPostgres
 from .harnesses import status as harness_status
 from .provision import InitRefused, SystemPostgres, TEMPLATE_HINT
@@ -27,6 +27,7 @@ WARN_FREE_GB = 2.0
 class Finding:
     ok: bool
     detail: str
+    warn: bool = False      # passes, but the user should act: printed as WARN
 
 
 @dataclass
@@ -213,9 +214,14 @@ def _registry() -> Finding:
     return Finding(not problems, "; ".join(problems) or f"{len(stores)} store(s), {len(reg.links)} link(s), no collisions")
 
 
+def _task_row(problem: platform_ops.TaskProblem, store: str) -> str:
+    return problem.what + (f"; `slopymem start {store}` recreates it (a running server is left alone)" if problem.startable else "")
+
+
 def _servers() -> Finding:
     rows = []
-    bad = False
+    bad = warn = False
+    embedded = None
     try:
         for st in all_stores():
             up = srv.probe(st.port)
@@ -223,11 +229,21 @@ def _servers() -> Finding:
             rows.append(f"{st.name}: port {st.port} {'up' if up else 'down'}" + (f" (pid {pid})" if pid else ""))
             if pid and not up:
                 bad = True; rows[-1] += " — a process holds the port but does not answer HTTP"
+            # Windows: the Scheduled Task that starts it (None on Linux); a start without it falls back and says so
+            if problem := platform_ops.task_problem(paths.home(), f"store-{st.name}"):
+                warn = True; rows[-1] += f" — {_task_row(problem, st.name)}"
+            if st.postgres == "embedded" and embedded is None:
+                embedded = st.name
     except RuntimeError as e:          # pid_on_port: ss not found (the message names iproute2 and the anchor)
         return Finding(False, str(e))
     except OSError as e:
-        return Finding(False, f"ss failed: {e} — install iproute2")
-    return Finding(not bad, "; ".join(rows) or "no stores")
+        return Finding(False, platform_ops.port_lookup_failed(e))
+    if embedded is not None and (problem := platform_ops.task_problem(paths.home(), "postgres")):
+        warn = True; rows.append(f"embedded Postgres: {_task_row(problem, embedded)}")
+    if left := platform_ops.leftover_requests(paths.home()):
+        warn = True; rows.append(f"left by an interrupted start, with environment values in it: {', '.join(map(str, left))} — "
+                                 f"delete it (the next server start does too)")
+    return Finding(not bad, "; ".join(rows) or "no stores", warn=warn)
 
 
 def _harnesses() -> Finding:
@@ -297,7 +313,7 @@ def _secrets() -> Finding:
             continue
         first, refused, kinds = None, [], Counter()
         try:
-            with open(f, errors="ignore") as log:
+            with open(f, errors="ignore", encoding="utf-8") as log:
                 for line in log:
                     try:
                         r = json.loads(line)
@@ -324,7 +340,7 @@ def _held_state(d: Path) -> tuple[list[Path], list[Path], dict]:
     held = sorted((d / "held").glob("*.json")) if (d / "held").exists() else []
     failed = sorted((d / "held-failed").glob("*.json")) if (d / "held-failed").exists() else []
     try:
-        status = json.loads((d / "db-status.json").read_text())
+        status = json.loads((d / "db-status.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         status = {}
     return held, failed, status if isinstance(status, dict) else {}
@@ -332,7 +348,7 @@ def _held_state(d: Path) -> tuple[list[Path], list[Path], dict]:
 
 def _failed_error(p: Path) -> str:
     try:
-        return str(json.loads(p.read_text()).get("error", "?"))
+        return str(json.loads(p.read_text(encoding="utf-8")).get("error", "?"))
     except (OSError, ValueError, AttributeError):
         return "unreadable record"
 
@@ -367,6 +383,8 @@ def _update() -> Finding:
     from . import updates
     info, cache = updates.read_install(), updates.read_cache()
     v = updates.installed()
+    if why := platform_ops.updates_unavailable():
+        return Finding(True, f"slopymemory {v}; {why}")
     state = updates.install_state()
     if state == "missing":
         return Finding(True, f"slopymemory {v}; no install record (installed before 0.4) — update by hand, see SETUP.md#update")
@@ -398,7 +416,8 @@ def _postgres_version(st) -> str | None:
     cannot be reached (the report says so)."""
     import psycopg
     try:
-        with psycopg.connect(st.server_env()["DATABASE_URL"], connect_timeout=3) as conn:
+        dsn = st.server_env()["DATABASE_URL"]
+        with psycopg.connect(dsn, connect_timeout=3, **platform_ops.pg_password(dsn)) as conn:
             return conn.execute("SHOW server_version").fetchone()[0].split()[0]
     except Exception:
         return None
@@ -423,7 +442,7 @@ def _report_lines() -> list[str]:
         lines += [f"  failed: {_failed_error(p)}" for p in failed]
         log = st.log_file()
         if log.exists():
-            errs = [line.rstrip() for line in log.read_text(errors="replace").splitlines()
+            errs = [line.rstrip() for line in log.read_text(errors="replace", encoding="utf-8").splitlines()
                     if re.search(r"error|exception|traceback", line, re.I)][-40:]
             lines += [f"  log: {line}" for line in errs]
     return lines
@@ -459,12 +478,17 @@ def _local_paths(roots: list[Path] | None = None) -> Finding:
     hits = []
     for root in roots:
         for f in sorted(root.rglob("*.py")):
-            text = f.read_text(errors="ignore")
+            text = f.read_text(errors="ignore", encoding="utf-8")
             for what, rx in _LOCAL_SHAPES:
                 if m := rx.search(text):
                     hits.append(f"{f}: {what} ({m.group(0)})")
     return Finding(not hits, "; ".join(hits) or f"no machine-local path or private mailbox in {len(roots)} packages ({', '.join(r.name for r in roots)})")
 
+
+_VENV = Path("~/.slopymemory/venv")
+_PY = platform_ops.venv_program(_VENV, "python").as_posix()
+_PACKAGES = platform_ops.site_packages(_VENV).as_posix()
+_PG_CTL = f"{_PACKAGES}/embedded_postgres/pginstall/bin/{platform_ops.exe('pg_ctl')}"
 
 CHECKS: list[Check] = [
     Check("python", "the command or the launcher fails to start, or finds no stores where they were installed",
@@ -472,10 +496,10 @@ CHECKS: list[Check] = [
           "of the venv this interpreter runs from when that is a slopymemory home (~/.slopymemory itself, or it holds a registry "
           "or a stores dir), else ~/.slopymemory. The launcher a harness starts has no SLOPYMEM_HOME, so an install put "
           "elsewhere is found by that layout, not by the variable",
-          "ls ~/.slopymemory/venv/bin/python; python3 --version; echo ${SLOPYMEM_HOME:-unset}", "re-run the installer or the dev install script; "
+          f"ls {_PY}; python3 --version; echo ${{SLOPYMEM_HOME:-unset}}", "re-run the installer or the dev install script; "
           "to use an install elsewhere from a shell, export SLOPYMEM_HOME=<that home>", _python),
     Check("package", "import errors on start", "slopymemory and the substrate are installed in the venv",
-          "~/.slopymemory/venv/bin/python -c 'import slopymemory, agent_memory'", "re-run the install", _package),
+          f"{_PY} -c 'import slopymemory, agent_memory'", "re-run the install", _package),
     Check("postgres", "init fails or a server dies on start",
           "each backend in use: the embedded Postgres under ~/.slopymemory/pg (running or not — the doctor never starts it; pgvector; data size) when its data dir exists or a store is on it; "
           "the system Postgres (reachable, pgvector, template/superuser/CREATEDB) when a store is on it or nothing exists yet; one database per store on its own backend. "
@@ -483,8 +507,13 @@ CHECKS: list[Check] = [
           "slopymem list; ls ~/.slopymemory/pg; tail ~/.slopymemory/pg/log; psql -d postgres -Atc \"select 1 from pg_available_extensions where name='vector'\"",
           "embedded: read ~/.slopymemory/pg/log, re-run the install if the wheel is missing; to stop it manually "
           "(no `slopymem stop` verb for it yet): "
-          "~/.slopymemory/venv/lib/python3.13/site-packages/embedded_postgres/pginstall/bin/pg_ctl -D ~/.slopymemory/pg -m fast stop; "
-          "system: install pgvector / the template; a missing database: `slopymem init` or adopt with `link`", _postgres),
+          f"{_PG_CTL} -D ~/.slopymemory/pg -m fast stop; "
+          "system: install pgvector / the template; a missing database: `slopymem init` or adopt with `link`. "
+          "On Windows, for a program path with a letter outside ASCII: "
+          f"{platform_ops.INITDB_NON_ASCII}, so slopymemory starts its programs by the folder's short (8.3) path; on a "
+          f"volume that keeps no 8.3 names, {platform_ops.ASCII_HOME}, and run install.ps1 again. "
+          "The embedded cluster there listens on 127.0.0.1 with the password in the home's pg-password; see "
+          "\"Windows\" above", _postgres),
     Check("model", "no server starts (online or offline), or every retrieval comes back subtly wrong",
           "the two snapshot DIRECTORIES the embedder loads from, and nothing else, are in the Hugging Face cache with their files: "
           "nomic-embed-text-v1.5 at the pinned revision the stores' coordinates were embedded with (AM_EMBED_REVISION) and its code repository "
@@ -495,8 +524,10 @@ CHECKS: list[Check] = [
           "slopymem install-model (once, about 0.5 GB, needs the network)", _model),
     Check("registry", "a directory resolves to the wrong store, or two stores collide", "registry parses; every linked store exists; no two stores share a port or database",
           "cat ~/.slopymemory/registry.toml; slopymem list", "slopymem unlink / link; fix the port in store.toml", _registry),
-    Check("servers", "tools hang or the launcher reports 'no server answering'", "each store's server answers HTTP on its port",
-          "slopymem list; ss -ltnp | grep 87", "slopymem start <store>; read ~/.slopymemory/logs/<store>.log", _servers),
+    Check("servers", "tools hang or the launcher reports 'no server answering'", "each store's server answers HTTP on its port; on Windows also that the "
+          "Scheduled Task which starts it (and the one for the embedded Postgres) is there and runs this install's pythonw.exe "
+          "(a missing or broken one is a WARN: the next start falls back to a direct start, which may end with the session)",
+          "slopymem list; ss -ltnp | grep 87", "slopymem start <store> (on Windows it also recreates a missing or broken Scheduled Task, the store's and Postgres's, also while they run); read ~/.slopymemory/logs/<store>.log", _servers),
     Check("harnesses", "the agent has no memory tools", "each detected harness has slopymem-mcp registered at user scope; "
           "also reports when a harness's own file memory was switched off by `slopymem harness-memory off` — see SETUP.md#harness-memory",
           "claude mcp list; codex mcp list", "slopymem register; `slopymem harness-memory on` to bring a harness's own file memory back",
@@ -524,7 +555,7 @@ CHECKS: list[Check] = [
     Check("local-paths", "a leak of the author's machine into the package",
           "no file of the two installed packages (slopymemory and agent_memory) contains a home path (/home/<user>, /Users/<user>) "
           "or a private mailbox; a hit names the file and the shape",
-          "grep -rE '/home/[A-Za-z]|/Users/[A-Za-z]|@(gmail|outlook|hotmail|yahoo|icloud|proton)' ~/.slopymemory/venv/lib/python3.13/site-packages/slopymemory ~/.slopymemory/venv/lib/python3.13/site-packages/agent_memory",
+          f"grep -rE '/home/[A-Za-z]|/Users/[A-Za-z]|@(gmail|outlook|hotmail|yahoo|icloud|proton)' {_PACKAGES}/slopymemory {_PACKAGES}/agent_memory",
           "report it — the repository's scanner missed it", _local_paths),
 ]
 
@@ -541,7 +572,7 @@ def run_all() -> int:
         except Exception as e:      # a check that crashes is a failed check with the exception as its detail
             f = Finding(False, f"check crashed: {e!r}")
         anchored = f.ok or "SETUP.md#" in f.detail       # a detail that already names its anchor is not given a second
-        print(f"{'ok  ' if f.ok else 'FAIL'} {c.id:<12} {f.detail}" + ("" if anchored else f"  — see SETUP.md#{c.id}"))
+        print(f"{'FAIL' if not f.ok else 'WARN' if f.warn else 'ok  '} {c.id:<12} {f.detail}" + ("" if anchored else f"  — see SETUP.md#{c.id}"))
         bad += not f.ok
     print("doctor: all checks passed" if not bad else f"doctor: {bad} check(s) failed")
     return 0 if not bad else 1

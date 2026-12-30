@@ -9,9 +9,9 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple, Protocol
-from . import paths
+from . import paths, platform_ops
 from .registry import Registry
-from .store import BACKENDS, Store, all_stores, allocate_port, collisions
+from .store import BACKENDS, Store, all_stores, allocate_port, collisions, reserved_ports
 
 TEMPLATE_DB = "slopymem_template"
 TEMPLATE_HINT = ("one-time, as a superuser: sudo -u postgres psql -c 'CREATE DATABASE slopymem_template' -c 'ALTER DATABASE slopymem_template IS_TEMPLATE true' && sudo -u postgres psql -d slopymem_template -c 'CREATE EXTENSION vector'. "
@@ -49,7 +49,8 @@ class SystemPostgres:
         """Run one client tool; a failure carries the tool's OWN reason (its stderr) and the anchor,
         never `returned non-zero exit status N`."""
         try:
-            return subprocess.run([tool, *args], capture_output=True, text=True, check=True).stdout
+            return subprocess.run([platform_ops.on_path(tool), *args], capture_output=True, text=True, check=True,
+                                  **platform_ops.no_window_kwargs()).stdout
         except subprocess.CalledProcessError as e:
             raise InitRefused(f"{tool}: {(e.stderr or '').strip() or e} — see SETUP.md#postgres") from e
         except FileNotFoundError as e:
@@ -181,7 +182,7 @@ def refuse_unsuitable_dir(path: Path, reg: Registry) -> None:
     """The directories no store may ever be linked to — by `init` or by `link`: the home directory and `/`
     (a link there is every unlinked directory's store, by longest prefix) and any ancestor of a linked path."""
     path = path.resolve()
-    if path in (Path.home().resolve(), Path("/")):
+    if path == Path.home().resolve() or path == Path(path.anchor):
         raise InitRefused(f"{path} is not a project directory — choose a project directory (a store linked here would become every project's store) — see SETUP.md#registry")
     for l in reg.links:
         if path in l.path.resolve().parents:
@@ -202,7 +203,7 @@ def plan_init(cwd: Path, name: str | None, dialect: str, pg: Postgres, backend: 
     slug = _slug(name or cwd.name)
     others = all_stores()
     database = f"{slug}_memory"
-    store = Store(name=slug, dialect=dialect, port=allocate_port({o.port for o in others}),
+    store = Store(name=slug, dialect=dialect, port=allocate_port({o.port for o in others} | reserved_ports()),
                   database=database, postgres=backend, created=dt.date.today())
     if (msgs := collisions(store, others)):
         raise InitRefused("; ".join(msgs) + " — see SETUP.md#registry")

@@ -1,9 +1,11 @@
-import os, socket, http.server, threading
+import os, socket, http.server, subprocess, threading
 import pytest
 
 
+_REAL_RUN = subprocess.run                     # read at import, before any test patches it
 REAL_HOME = os.path.expanduser("~")          # read at import, before any test points HOME somewhere else
 from live_files import snapshot                 # tests/live_files.py: shared with test_live_guard.py
+from portable import WINDOWS, fake_program
 
 
 @pytest.fixture(autouse=True)
@@ -17,6 +19,20 @@ def _real_harness_files_untouched():
 
 
 @pytest.fixture(autouse=True)
+def _home_means_userprofile(monkeypatch):
+    """Windows takes the home folder from USERPROFILE, not HOME: a test that moves HOME moves both."""
+    if not WINDOWS:
+        return
+    real = monkeypatch.setenv
+
+    def setenv(name, value, prepend=None):
+        real(name, value, prepend)
+        if name == "HOME":
+            real("USERPROFILE", value)
+    monkeypatch.setattr(monkeypatch, "setenv", setenv)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_codex(monkeypatch):
     """No test may shell out to a real `codex` binary, even one installed on the machine running
     these tests — every test starts as if Codex were not on PATH; a test that needs it present
@@ -24,10 +40,36 @@ def _no_real_codex(monkeypatch):
     monkeypatch.setattr("slopymemory.harness_memory._codex_available", lambda: False)
 
 
+@pytest.fixture(autouse=True)
+def _no_real_claude_version(monkeypatch):
+    """No test may ask a real `claude` for its version (on Windows register and the doctor do); the tests of that
+    check put `version_note` back with a fake `claude` on PATH."""
+    from slopymemory.harnesses import claude_code
+    monkeypatch.setattr(claude_code.HARNESS, "version_note", None, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _fakes_get_their_variables(monkeypatch):
+    """On Windows a store server started through its Scheduled Task gets a named part of the environment: the fake
+    servers' own variables are asked for here (inherited by the launcher subprocesses the tests start)."""
+    if WINDOWS:
+        monkeypatch.setenv("SLOPYMEM_SERVER_ENV", "FAKE_MCP_FILES,FAKE_MCP_MEMORY,FAKE_MCP_ONCE,FAKE_MCP_RETRIEVE,STUB_DIR")
+
+
 @pytest.fixture
 def tmp_home(tmp_path, monkeypatch):
+    """A throwaway home. On Windows the Scheduled Tasks a test's starts made for it are deleted after the test, so a
+    run leaves none behind in the machine's Task Scheduler."""
     monkeypatch.setenv("SLOPYMEM_HOME", str(tmp_path / "home"))
-    return tmp_path / "home"
+    yield tmp_path / "home"
+    # Before the test's own patches are undone: a fake `subprocess.run` (some fail the test when anything runs) or
+    # IS_WINDOWS off means no real start made a task, so nothing is asked.
+    from slopymemory import platform_ops
+    if WINDOWS and platform_ops.IS_WINDOWS and platform_ops.subprocess.run is _REAL_RUN:
+        try:
+            platform_ops.remove_tasks(tmp_path / "home")
+        except OSError:
+            pass
 
 
 @pytest.fixture
@@ -60,9 +102,8 @@ def broken_pg_tools(tmp_path, monkeypatch):
     Postgres that is down, a role without rights, or a missing database."""
     bin_dir = tmp_path / "fakebin"; bin_dir.mkdir()
     for tool in ("psql", "createdb", "dropdb"):
-        f = bin_dir / tool
-        f.write_text("#!/bin/sh\necho 'FATAL: boom' >&2\nexit 1\n"); f.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+        fake_program(bin_dir, tool, "echo 'FATAL: boom' >&2\nexit 1", "echo FATAL: boom 1>&2\nexit /b 1")
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     return bin_dir
 
 
@@ -72,9 +113,8 @@ def fake_pg_dump(tmp_path, monkeypatch):
     real database (and the launcher subprocesses they spawn, which inherit PATH) still pass the backup step."""
     bin_dir = tmp_path / "fake_pg_bin"
     bin_dir.mkdir()
-    exe = bin_dir / "pg_dump"
-    exe.write_text('#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = "-f" ] && out="$2"; shift; done\necho stub > "$out"\n')
-    exe.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    exe = fake_program(bin_dir, "pg_dump", 'while [ $# -gt 0 ]; do [ "$1" = "-f" ] && out="$2"; shift; done\necho stub > "$out"',
+                       ':next\nif "%~1"=="" goto done\nif "%~1"=="-f" set "out=%~2"\nshift\ngoto next\n:done\necho stub> "%out%"')
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("SLOPYMEM_PG_ROOT", str(tmp_path / "no_pg_root"))      # the machine's own majors must not win over the stub
     return exe

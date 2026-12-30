@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from agent_memory.config import settings
+from slopymemory import platform_ops
 
 _URL = re.compile(r"postgres(?:ql)?://\S+")
 _PASSWORD = re.compile(r"password\s*=\s*(?:'(?:[^'\\]|\\.)*'|\S+)", re.IGNORECASE)
@@ -35,20 +36,15 @@ def record(memory_id, text, session_key, scope, now, thread, facets, save_concep
 
 
 def _write_durably(path: Path, data: dict) -> None:
-    """Write to a temporary name, fsync, rename, fsync the directory: after this returns the record survives a
+    """Write to a temporary name, fsync, rename durably: after this returns the record survives a
     power loss, and a crash part-way leaves only a `.tmp` that no reader treats as a record."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
         f.write(json.dumps(data, ensure_ascii=False))
         f.flush()
         os.fsync(f.fileno())
-    os.replace(tmp, path)
-    fd = os.open(path.parent, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    platform_ops.replace_durably(tmp, path)
 
 
 def hold(rec: dict) -> Path:

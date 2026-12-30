@@ -1,10 +1,11 @@
 """The end-to-end client (scripts/e2e_stdio.py): its assertions on canned payloads, and its whole run through the real
 launcher against the fake server's canned store — no database, no model. The real thing runs in CI's container job."""
+import shlex
 import os, sys
 from pathlib import Path
 from types import SimpleNamespace
 import pytest
-from slopymemory import server
+from slopymemory import server, platform_ops
 from slopymemory.store import Store
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
@@ -107,7 +108,7 @@ def test_the_rules_keep_memories_anonymous():
 
 # --- the whole run: the real launcher, the fake server's canned store -------------------------------------------------
 
-LAUNCHER = f"{sys.executable} -m slopymemory.launcher"
+LAUNCHER = shlex.join([sys.executable, "-m", "slopymemory.launcher"])
 
 
 @pytest.fixture
@@ -116,7 +117,7 @@ def canned_store(tmp_home, tmp_path, monkeypatch):
     Yields the project directory; stops the server the launcher started."""
     project = tmp_path / "proj"; project.mkdir()
     monkeypatch.setenv("SLOPYMEM_FAKE_PG", "1")
-    monkeypatch.setenv("SLOPYMEM_SERVER_CMD", f"{sys.executable} {FAKE}")
+    monkeypatch.setenv("SLOPYMEM_SERVER_CMD", shlex.join([sys.executable, str(FAKE)]))
     monkeypatch.setenv("FAKE_MCP_MEMORY", "1")
     yield project
     if Store.exists("proj"):
@@ -130,6 +131,22 @@ def test_run_saves_twelve_and_gets_the_text_back(canned_store, capfd):
     assert "save  1/12: buffered 1/12" in out and "save 11/12: buffered 11/12" in out and "save 12/12: saved" in out
     assert "the text is back: 'The nightly backup runs after the last export finishes" in out
     assert out.rstrip().splitlines()[-1].startswith("e2e: ok")
+
+
+def test_a_second_session_retrieves_only_and_gets_the_text_back(canned_store, capfd):
+    """After `slopymem stop` and `start` (CI): a new session on the store that exists — no init, no saves."""
+    assert e2e.run(canned_store, LAUNCHER) == 0
+    capfd.readouterr()
+    assert e2e.run(canned_store, LAUNCHER, retrieve_only=True) == 0
+    out = capfd.readouterr().out
+    assert "memory_init" not in out.split("tools:", 1)[1].split("\n", 1)[0] and "save " not in out
+    assert "the text is back: 'The nightly backup runs after the last export finishes" in out
+    assert out.rstrip().splitlines()[-1].startswith("e2e: ok")
+
+
+def test_retrieve_only_fails_on_a_project_without_a_store(canned_store, capfd):
+    assert e2e.run(canned_store, LAUNCHER, retrieve_only=True) == 1
+    assert "expected memory_save and memory_retrieve" in capfd.readouterr().out
 
 
 def test_run_prints_the_payload_and_fails_when_the_retrieve_stays_warming(canned_store, capfd, monkeypatch):
@@ -154,9 +171,9 @@ def test_run_refuses_a_project_that_is_not_a_directory(tmp_path, capsys):
 
 def test_default_launcher_is_the_one_beside_the_interpreter(monkeypatch, tmp_path):
     fake_bin = tmp_path / "bin"; fake_bin.mkdir()
-    (fake_bin / "slopymem-mcp").write_text("#!/bin/sh\n")
+    (fake_bin / platform_ops.exe("slopymem-mcp")).write_text("#!/bin/sh\n")
     monkeypatch.setattr(e2e.sys, "executable", str(fake_bin / "python"))
-    assert e2e.default_launcher() == str(fake_bin / "slopymem-mcp")
+    assert e2e.default_launcher() == str(fake_bin / platform_ops.exe("slopymem-mcp"))
     monkeypatch.setattr(e2e.sys, "executable", str(tmp_path / "elsewhere" / "python"))
     monkeypatch.setenv("PATH", str(tmp_path / "nowhere"))
     with pytest.raises(SystemExit, match="no slopymem-mcp"):

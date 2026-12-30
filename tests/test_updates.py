@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from slopymemory import updates
+from slopymemory import updates, platform_ops
 
 
 @pytest.fixture
@@ -117,7 +117,7 @@ def test_the_check_can_never_prompt_on_a_terminal(home, tmp_path):
         seen.update(k)
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
     updates.refresh(run=spy)
-    assert seen["stdin"] == subprocess.DEVNULL and seen["start_new_session"] is True
+    assert seen["stdin"] == subprocess.DEVNULL and platform_ops.own_group_kwargs().items() <= seen.items()
     assert seen["env"]["GIT_TERMINAL_PROMPT"] == "0" and "BatchMode=yes" in seen["env"]["GIT_SSH_COMMAND"]
 
 
@@ -157,14 +157,14 @@ def test_a_failed_ls_remote_names_gits_message_without_brackets(home, tmp_path):
 
 
 def test_flags_written_by_hand_as_one_string_are_split(home, tmp_path):
-    updates.install_file().write_text(f'source = "{tmp_path}"\nflags = "--no-harness --postgres=embedded"\nupdate_check = true\n')
+    updates.install_file().write_text(f'source = "{tmp_path.as_posix()}"\nflags = "--no-harness --postgres=embedded"\nupdate_check = true\n')
     assert updates.install_flags() == ["--no-harness", "--postgres=embedded"]
 
 
 def test_hand_written_flags_of_any_shape_never_crash_and_keep_quotes(home, tmp_path):
-    updates.install_file().write_text(f'source = "{tmp_path}"\nflags = 5\nupdate_check = true\n')
+    updates.install_file().write_text(f'source = "{tmp_path.as_posix()}"\nflags = 5\nupdate_check = true\n')
     assert updates.install_flags() == []
-    updates.install_file().write_text(f'source = "{tmp_path}"\nflags = "--postgres=\'a b\'"\nupdate_check = true\n')
+    updates.install_file().write_text(f'source = "{tmp_path.as_posix()}"\nflags = "--postgres=\'a b\'"\nupdate_check = true\n')
     assert updates.install_flags() == ["--postgres=a b"]
 
 
@@ -374,8 +374,9 @@ def test_spawn_auto_run_starts_one_detached_run_only_when_auto_is_on_and_a_newer
     assert updates.spawn_auto_run(42, popen=p) is True
     [(argv, kw)] = p.calls
     from slopymemory import paths
-    assert argv == [str(paths.venv_python().parent / "slopymem"), "update", "--auto-run", "--after-pid", "42"]
-    assert kw["start_new_session"] is True and kw["stdin"] is subprocess.DEVNULL
+    assert argv == [str(paths.venv_python().parent / platform_ops.exe("slopymem")), "update", "--auto-run", "--after-pid", "42"]
+    detached = platform_ops.detach_kwargs()           # Windows: popen_detached passes these flags
+    assert detached.items() <= kw.items() and kw["stdin"] is subprocess.DEVNULL
     assert kw["stdout"].name == str(home / "logs" / "update.log") and kw["stderr"] is subprocess.STDOUT
     assert "a" in kw["stdout"].mode
 

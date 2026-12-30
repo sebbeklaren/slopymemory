@@ -38,7 +38,7 @@ _SPACES = [  # (id, name, source) — the six harness-domain spaces + the four c
 
 
 def apply_schema(conn: psycopg.Connection) -> None:
-    sql = (resources.files("agent_memory.spaces") / "schema.sql").read_text()
+    sql = (resources.files("agent_memory.spaces") / "schema.sql").read_text(encoding="utf-8")
     with conn.cursor() as cur:
         cur.execute(sql)
 

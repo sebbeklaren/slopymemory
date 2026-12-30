@@ -29,3 +29,10 @@ def test_the_lock_carries_the_same_version():
     lock = tomllib.loads((ROOT / "uv.lock").read_text())
     locked = [p["version"] for p in lock["package"] if p["name"] == "slopymemory"]
     assert locked == [version], f"uv.lock says {locked}, pyproject.toml says {version}: bump both"
+
+
+def test_install_ps1_carries_the_same_version():
+    """install.ps1 downloads the tag archive of its own $Version: a release bumps it with pyproject.toml."""
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+    m = re.search(r"^\$Version = '([0-9.]+)'$", (ROOT / "install.ps1").read_text(encoding="ascii"), re.M)
+    assert m and m.group(1) == version, f"install.ps1 says {m and m.group(1)}, pyproject.toml says {version}: bump both"

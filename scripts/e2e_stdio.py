@@ -4,7 +4,10 @@
 come back `buffered`, the twelfth `saved`); a retrieve by a natural question brings the TEXT of a known memory back.
 Every step is timed and printed. Any deviation prints the payload it saw and exits 1; exit 0 means the text came back.
 
-Usage: e2e_stdio.py --project DIR [--launcher CMD]
+With --retrieve-only, a second session on the store that run made (after `slopymem stop` and `start`, say): the memory
+tools are there at once, and the retrieve must bring the same text back — no init, no saves.
+
+Usage: e2e_stdio.py --project DIR [--launcher CMD] [--retrieve-only]
   DIR       the project directory (no store may resolve to it yet; `memory_init` creates one for it)
   CMD       the launcher command; default: the `slopymem-mcp` beside this interpreter, else the one on PATH
 
@@ -133,7 +136,8 @@ def text_of(result) -> str:
 # --- the run -----------------------------------------------------------------------------------------------------
 
 def default_launcher() -> str:
-    beside = Path(sys.executable).parent / "slopymem-mcp"
+    from slopymemory import platform_ops
+    beside = Path(sys.executable).parent / platform_ops.exe("slopymem-mcp")
     if beside.exists():
         return str(beside)
     found = shutil.which("slopymem-mcp")
@@ -146,14 +150,32 @@ def _say(step: str, t0: float, note: str) -> None:
     print(f"{step}: {note} ({time.monotonic() - t0:.1f} s)", flush=True)
 
 
-async def _run(project: Path, launcher: str) -> int:
+async def _retrieve(s) -> None:
+    t0 = time.monotonic()
+    res = await s.call_tool("memory_retrieve", {"query": QUESTION, "k": 5, "query_concepts": QUERY_CONCEPTS},
+                            read_timeout_seconds=CALL_TIMEOUT_S)
+    payload = payload_of(res)
+    hit = assert_text_back(payload, EXPECTED_PREFIX)
+    _say("retrieve", t0, f"ok, {len(payload['results'])} result(s); the text is back: {hit['text']!r} (score {hit.get('score')})")
+
+
+async def _run(project: Path, launcher: str, retrieve_only: bool = False) -> int:
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
-    cmd = shlex.split(launcher)
+    cmd = [launcher] if Path(launcher).is_file() else shlex.split(launcher)   # a Windows path is not shell syntax
     params = StdioServerParameters(command=cmd[0], args=cmd[1:], cwd=str(project), env=dict(os.environ))
     t_all = time.monotonic()
     async with stdio_client(params, errlog=sys.stderr) as (read, write):   # the launcher's stderr, live, on ours
         async with ClientSession(read, write) as s:
+            if retrieve_only:
+                t0 = time.monotonic()
+                await asyncio.wait_for(s.initialize(), INIT_TIMEOUT_S)        # the launcher starts the server if down
+                tools = [t.name for t in (await asyncio.wait_for(s.list_tools(), CALL_TIMEOUT_S)).tools]
+                assert_memory_tools(tools)
+                _say("tools", t0, f"the store's, at once: {tools}")
+                await _retrieve(s)
+                print(f"e2e: ok — the text came back in a new session ({time.monotonic() - t_all:.1f} s in all)", flush=True)
+                return 0
             t0 = time.monotonic()
             init = await asyncio.wait_for(s.initialize(), CALL_TIMEOUT_S)
             assert_rules(init.instructions, project.resolve())
@@ -184,12 +206,7 @@ async def _run(project: Path, launcher: str) -> int:
                     assert_warmed(payload)
                     _say(f"save {n:2d}/{WARM_AT}", t0, f"saved — the store is warm (memory_id {payload['memory_id']})")
 
-            t0 = time.monotonic()
-            res = await s.call_tool("memory_retrieve", {"query": QUESTION, "k": 5, "query_concepts": QUERY_CONCEPTS},
-                                    read_timeout_seconds=CALL_TIMEOUT_S)
-            payload = payload_of(res)
-            hit = assert_text_back(payload, EXPECTED_PREFIX)
-            _say("retrieve", t0, f"ok, {len(payload['results'])} result(s); the text is back: {hit['text']!r} (score {hit.get('score')})")
+            await _retrieve(s)
     print(f"e2e: ok — the text came back through the launcher over stdio ({time.monotonic() - t_all:.1f} s in all)", flush=True)
     return 0
 
@@ -202,7 +219,7 @@ def _cause(e: BaseException) -> BaseException:
     return e
 
 
-def run(project: Path, launcher: str) -> int:
+def run(project: Path, launcher: str, retrieve_only: bool = False) -> int:
     """0 when the text came back; 1 on any deviation, with what came back printed; 1 on anything else that stopped the
     run, with its message."""
     project = Path(project)
@@ -210,7 +227,7 @@ def run(project: Path, launcher: str) -> int:
         print(f"e2e: FAILED — {project} is not a directory", flush=True)
         return 1
     try:
-        return asyncio.run(_run(project, launcher))
+        return asyncio.run(_run(project, launcher, retrieve_only))
     except Exception as wrapped:
         e = _cause(wrapped)
         if isinstance(e, Deviation):
@@ -227,8 +244,9 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--project", required=True, type=Path)
     ap.add_argument("--launcher", default=None, help="the launcher command (default: slopymem-mcp beside this interpreter)")
+    ap.add_argument("--retrieve-only", action="store_true", help="a second session: the store exists; retrieve only")
     a = ap.parse_args()
-    return run(a.project, a.launcher or default_launcher())
+    return run(a.project, a.launcher or default_launcher(), a.retrieve_only)
 
 
 if __name__ == "__main__":

@@ -1,8 +1,10 @@
+import os
 from pathlib import Path
 import subprocess
 import pytest
-from slopymemory import harnesses
+from slopymemory import harnesses, paths, platform_ops
 from slopymemory.harnesses import claude_code, codex
+from portable import mode_is, fake_program
 
 
 def test_known_table_has_the_three_and_a_generic_hint():
@@ -13,7 +15,7 @@ def test_known_table_has_the_three_and_a_generic_hint():
 
 def test_claude_code_register_command_is_user_scope_stdio():
     cmd = claude_code.HARNESS.register_cmd("/x/slopymem-mcp")
-    assert cmd[:4] == ["claude", "mcp", "add", "--scope"] and "user" in cmd and cmd[-1] == "/x/slopymem-mcp"
+    assert cmd[1:4] == ["mcp", "add", "--scope"] and "user" in cmd and cmd[-1] == "/x/slopymem-mcp"
 
 
 def test_codex_register_command():
@@ -197,7 +199,7 @@ def test_ensure_offer_line_keeps_the_exact_mode_through_a_stale_tmp(tmp_path):
     tmp.chmod(0o644)
 
     assert harnesses.ensure_offer_line(f, harnesses.OFFER_LINE) == "replaced"
-    assert (f.stat().st_mode & 0o777) == 0o600
+    assert mode_is(f, 0o600)
     assert not tmp.exists()
     assert f.read_text() == f"# mine\n{harnesses.OFFER_LINE}\n"
 
@@ -210,7 +212,7 @@ def test_ensure_offer_line_keeps_the_exact_mode_through_a_symlink(tmp_path):
 
     assert harnesses.ensure_offer_line(f, harnesses.OFFER_LINE) == "replaced"
     assert f.is_symlink()
-    assert (target.stat().st_mode & 0o777) == 0o600
+    assert mode_is(target, 0o600)
     assert target.read_text() == f"# mine\n{harnesses.OFFER_LINE}\n"
 
 
@@ -220,7 +222,7 @@ def test_remove_offer_line_keeps_the_exact_mode(tmp_path):
     f.chmod(0o600)
 
     assert harnesses.remove_offer_line(f) is True
-    assert (f.stat().st_mode & 0o777) == 0o600
+    assert mode_is(f, 0o600)
     assert f.read_text() == "keep\n"
 
 
@@ -237,7 +239,7 @@ def test_ensure_offer_line_failed_write_leaves_no_tmp_and_the_file_unchanged(tmp
     with pytest.raises(OSError):
         harnesses.ensure_offer_line(f, harnesses.OFFER_LINE)
     assert f.read_text() == before
-    assert (f.stat().st_mode & 0o777) == 0o600
+    assert mode_is(f, 0o600)
     assert not (tmp_path / "CLAUDE.md.tmp").exists()
 
 
@@ -254,7 +256,7 @@ def test_remove_offer_line_failed_write_leaves_no_tmp_and_the_file_unchanged(tmp
     with pytest.raises(OSError):
         harnesses.remove_offer_line(f)
     assert f.read_text() == before
-    assert (f.stat().st_mode & 0o777) == 0o600
+    assert mode_is(f, 0o600)
     assert not (tmp_path / "AGENTS.md.tmp").exists()
 
 
@@ -267,9 +269,9 @@ def test_a_stale_line_in_a_symlinked_instructions_file_is_replaced_through_the_l
     target.write_text(f"# mine\n{OLDER_LINE}\n"); target.chmod(0o600)
     f.symlink_to(target)
     assert harnesses.register("claude-code", yes=True) == 0
-    assert f.is_symlink() and os.readlink(f) == str(target)                 # the link survives
+    assert f.is_symlink() and f.resolve() == target.resolve()                     # the link survives
     assert target.read_text() == f"# mine\n{harnesses.OFFER_LINE}\n"        # the target carries the new line
-    assert (target.stat().st_mode & 0o777) == 0o600                          # and its mode
+    assert mode_is(target, 0o600)                          # and its mode
 
 
 def test_fresh_registration_propagates_an_unwritable_instructions_file_as_a_failure(tmp_path, monkeypatch, capsys):
@@ -813,7 +815,7 @@ def test_existing_only_still_replaces_a_stale_offer_line_and_a_stale_hook(tmp_pa
     f = _registration_flow(tmp_path, monkeypatch, registered=True)
     f.write_text(f"# slopymemory\n{OLDER_LINE}\n")
     settings = tmp_path / ".claude" / "settings.json"
-    claude_hook.ensure(settings, claude_hook.command("/old/venv/bin/slopymem"))
+    claude_hook.ensure(settings, claude_hook.command(str(platform_ops.venv_program(Path("/old/venv"), "slopymem"))))
     assert harnesses.register("claude-code", yes=True, existing_only=True) == 0
     assert f.read_text() == f"# slopymemory\n{harnesses.OFFER_LINE}\n"
     assert claude_hook.state(settings, harnesses.hook_command()) == "present"
@@ -824,3 +826,188 @@ def test_existing_only_still_renames_an_older_registration(tmp_path, monkeypatch
     ran = _migration(tmp_path, monkeypatch, OURS_AS_MEMORY)
     assert harnesses.register("claude-code", yes=True, existing_only=True) == 0
     assert ran == [claude_code.HARNESS.register_cmd("/x/slopymem-mcp"), ["claude", "mcp", "remove", "--scope", "user", "memory"]]
+
+
+# --- the user's own line endings --------------------------------------------------------------------------------------
+
+def test_the_offer_line_keeps_a_crlf_file_crlf_and_the_rest_byte_for_byte(tmp_path):
+    f = tmp_path / "CLAUDE.md"; mine = "# Mine\r\n\r\nÅsa's line\r\n".encode()
+    f.write_bytes(mine)
+    assert harnesses.ensure_offer_line(f, harnesses.OFFER_LINE) == "appended"
+    assert f.read_bytes() == mine + f"\r\n# slopymemory\r\n{harnesses.OFFER_LINE}\r\n".encode()
+    assert harnesses.remove_offer_line(f) is True and f.read_bytes() == mine
+    f.write_bytes(mine + f"{OLDER_LINE}\r\nafter\r\n".encode())
+    assert harnesses.ensure_offer_line(f, harnesses.OFFER_LINE) == "replaced"
+    assert f.read_bytes() == mine + f"{harnesses.OFFER_LINE}\r\nafter\r\n".encode()
+
+
+def test_a_new_instructions_file_gets_lf(tmp_path):
+    f = tmp_path / "CLAUDE.md"
+    harnesses.ensure_offer_line(f, harnesses.OFFER_LINE)
+    assert b"\r" not in f.read_bytes()
+
+
+def test_write_atomic_keeps_the_files_own_line_ending(tmp_path):
+    f = tmp_path / "x.toml"; f.write_bytes(b"a\r\nb\r\n")
+    paths.write_atomic(f, "c\nd\n")
+    assert f.read_bytes() == b"c\r\nd\r\n"
+    paths.write_atomic(f, "e\r\nf\r\n")                       # already CRLF: not doubled
+    assert f.read_bytes() == b"e\r\nf\r\n"
+    g = tmp_path / "new.toml"; paths.write_atomic(g, "c\n")
+    assert g.read_bytes() == b"c\n"
+
+
+@pytest.mark.parametrize("original", [b'{\r\n  "model": "x",\r\n  "a": "\xc3\x85"\r\n}\r\n', b'{"model": "x"}'])
+def test_harness_memory_on_gives_a_crlf_settings_file_back_byte_for_byte(tmp_home, tmp_path, monkeypatch, original):
+    from slopymemory import harness_memory as hm
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cc"))
+    f = tmp_path / "cc" / "settings.json"; f.parent.mkdir(); f.write_bytes(original)
+    hm.turn_off("claude-code")
+    off = f.read_bytes()
+    if b"\r\n" in original:
+        assert off.count(b"\r\n") == off.count(b"\n")
+    hm.turn_on("claude-code", choose=lambda p, c: "keep")
+    assert f.read_bytes() == original
+
+
+# --- Windows spellings of the programs --------------------------------------------------------------------------------
+
+def test_the_harness_programs_are_run_by_their_resolved_path(monkeypatch):
+    monkeypatch.setattr(platform_ops, "on_path", lambda name: f"/found/{name}.cmd")
+    assert claude_code.HARNESS.register_cmd("/x/l")[0] == "/found/claude.cmd"
+    assert claude_code.HARNESS.unregister_cmd("n")[0] == "/found/claude.cmd"
+    assert codex.HARNESS.register_cmd("/x/l")[0] == "/found/codex.cmd"
+    assert codex.HARNESS.unregister_cmd("n")[0] == "/found/codex.cmd"
+
+
+def test_the_venvs_programs_have_their_windows_names(tmp_home, monkeypatch):
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", True)
+    assert harnesses.command_path().name == "slopymem.exe"
+    assert harnesses.launcher_path().endswith("slopymem-mcp.exe")
+    assert harnesses.hook_command() == f'"{harnesses.command_path()}" session-notice'
+
+
+def test_codex_output_is_read_as_utf8(monkeypatch):
+    from slopymemory import harness_memory as hm
+    seen = {}
+    monkeypatch.setattr(hm, "_codex_available", lambda: True)
+    monkeypatch.setattr(hm.subprocess, "run", lambda cmd, **kw: seen.update(kw) or type("R", (), {"stdout": "memories x true"})())
+    assert hm.codex_memories_enabled() is True
+    assert seen["encoding"] == "utf-8" and seen["errors"] == "replace"
+
+
+@pytest.mark.parametrize("launcher,refused", [("C:\\a&b\\l.exe", True), ("C:\\100%\\l.exe", True),
+                                              ("C:\\a b & c\\l.exe", False), ("C:\\Åsa\\l.exe", False)])
+def test_a_batch_program_is_not_given_what_cmd_would_read_as_its_own(monkeypatch, capsys, launcher, refused):
+    """npm's claude is claude.cmd: cmd.exe reads its arguments again, so `&` outside quotes, or `%` anywhere, would
+    not reach claude as written. Said, with the way by hand, and nothing is run."""
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", True)
+    monkeypatch.setattr(platform_ops, "on_path", lambda name: f"C:\\npm\\{name}.cmd")
+    monkeypatch.setattr(harnesses, "launcher_path", lambda: launcher)
+    ran = []
+    monkeypatch.setattr(harnesses.subprocess, "run", lambda cmd, **kw: ran.append(cmd))
+    h = harnesses.Harness(id="h", name="H", detect=lambda: True, registered=lambda lp: False,
+                          register_cmd=claude_code.HARNESS.register_cmd, config_hint="the hint", instructions_file=None)
+    monkeypatch.setattr(harnesses, "KNOWN", [h])
+    rc = harnesses.register("h", yes=True, print_summary=False)
+    assert (rc, bool(ran)) == ((1, False) if refused else (0, True))
+    if refused:
+        assert "the hint" in capsys.readouterr().err
+
+
+# --- Claude Code too old for the hook (Windows) -----------------------------------------------------------------------
+
+@pytest.fixture
+def fake_claude(tmp_path, monkeypatch):
+    """A `claude` on PATH that answers --version with `says`, on a machine taken to be Windows."""
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", True)
+    monkeypatch.setattr(claude_code.HARNESS, "version_note", claude_code.version_note)
+    monkeypatch.setattr(claude_code.HARNESS, "detect", lambda: True)
+    monkeypatch.setattr(claude_code.HARNESS, "registered", lambda lp: True)
+    monkeypatch.setattr(claude_code.HARNESS, "registered_as", lambda lp: "slopymemory")
+    monkeypatch.setattr(harnesses, "KNOWN", [claude_code.HARNESS])
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cc"))
+    folder = tmp_path / "fakebin"; folder.mkdir()
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+
+    def make(says):
+        fake_program(folder, "claude", f"echo '{says}'" if says else "exit 0", f"echo {says}" if says else "exit /b 0")
+    return make
+
+
+@pytest.mark.parametrize("says,kind", [("2.1.100 (Claude Code)", "warn"), ("2.1.139 (Claude Code)", "ok"),
+                                       ("2.2.0 (Claude Code)", "ok"), ("", "note")])
+def test_an_old_claude_code_is_said_by_register_and_the_doctor(tmp_home, fake_claude, capsys, says, kind):
+    fake_claude(says)
+    assert harnesses.register("claude-code", yes=True, print_summary=False) == 0
+    out = capsys.readouterr().out
+    finding = harnesses.status()
+    assert finding.ok
+    for text in (out, finding.detail):
+        assert ("older than 2.1.139" in text and "claude update" in text) == (kind == "warn"), text
+        assert ("version unknown" in text) == (kind == "note"), text
+    assert finding.warn == (kind == "warn")
+
+
+def test_the_version_is_not_asked_for_on_linux(monkeypatch):
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", False)
+    monkeypatch.setattr(claude_code.subprocess, "run", lambda *a, **k: pytest.fail("ran claude"))
+    assert claude_code.version_note() is None
+
+
+def test_doctor_prints_a_warning_as_warn_and_still_passes(monkeypatch, capsys):
+    from slopymemory import checks
+    check = checks.Check("x", "s", "v", "c", "f", lambda: checks.Finding(True, "update it", warn=True))
+    monkeypatch.setattr(checks, "CHECKS", [check])
+    assert checks.run_all() == 0
+    out = capsys.readouterr().out
+    assert out.startswith("WARN x") and "doctor: all checks passed" in out
+
+
+# --- Codex on Windows: not supported yet ------------------------------------------------------------------------------
+
+CODEX_LATER = "Codex on Windows comes in a later release; not registered"
+
+
+@pytest.fixture
+def lone_codex(tmp_path, tmp_home, monkeypatch):
+    """The real Codex entry, detected and unregistered; `ran` collects what would be run."""
+    from slopymemory import harness_memory as hm
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    monkeypatch.setattr(codex.HARNESS, "detect", lambda: True)
+    monkeypatch.setattr(harnesses, "KNOWN", [codex.HARNESS])
+    monkeypatch.setattr(hm, "status", lambda: {})
+    ran = []
+    monkeypatch.setattr(harnesses.subprocess, "run", lambda cmd, **kw: ran.append(list(cmd)))
+    return ran
+
+
+def test_register_detected_skips_codex_on_windows_with_one_line(lone_codex, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", True)
+    assert harnesses.register_detected(yes=True) == 0
+    assert capsys.readouterr().out == f"Codex: {CODEX_LATER}\n"
+    assert lone_codex == [] and not (tmp_path / "codex" / "AGENTS.md").exists()
+
+
+def test_the_doctor_notes_and_does_not_fail_an_unregistered_codex_on_windows(lone_codex, monkeypatch):
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", True)
+    finding = harnesses.status()
+    assert finding.ok and not finding.warn
+    assert f"Codex: {CODEX_LATER}" in finding.detail and "NOT registered" not in finding.detail
+
+
+def test_codex_on_linux_is_registered_and_checked_as_before(lone_codex, monkeypatch, capsys):
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", False)
+    finding = harnesses.status()
+    assert not finding.ok and "Codex: NOT registered" in finding.detail
+    assert harnesses.register_detected(yes=True, print_summary=False) == 0
+    assert [c[1:3] for c in lone_codex] == [["mcp", "add"]]
+    assert CODEX_LATER not in capsys.readouterr().out
+
+
+def test_the_install_plan_runs_nothing_for_codex_on_windows(lone_codex, monkeypatch):
+    from slopymemory import install_plan
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", True)
+    assert install_plan._harness_changes(codex.HARNESS, "/x/slopymem-mcp") == [CODEX_LATER]

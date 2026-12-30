@@ -3,9 +3,12 @@ temp home, a fake Postgres and fake harnesses. Nothing here touches the real hom
 import io, os, sys
 from pathlib import Path
 import pytest
-from slopymemory import cli, harnesses, paths, install_steps, provision, server as srv
+from slopymemory import command_link as cl
+from slopymemory import cli, harnesses, paths, install_steps, provision, server as srv, platform_ops
 from slopymemory.harnesses import Harness
 from slopymemory.store import Store
+from portable import WINDOWS
+
 
 
 class FakePg:
@@ -153,6 +156,15 @@ def test_install_model_fails_loud_through_the_real_download_when_the_loader_stil
 
 # --- register --detected -------------------------------------------------------------------------------------------
 
+@pytest.fixture(autouse=True)
+def _no_scheduled_tasks(monkeypatch):
+    """No test here asks the real Task Scheduler: on Windows `uninstall` lists and removes this home's tasks, and these
+    tests fake `subprocess.run` (THE module's, through harnesses.subprocess) with fakes that answer None. The tests of
+    the tasks put their own fakes in."""
+    monkeypatch.setattr(platform_ops, "list_tasks", lambda home: [])
+    monkeypatch.setattr(platform_ops, "remove_tasks", lambda home, purposes=(): [])
+
+
 def _fake_harnesses(tmp_path, monkeypatch, ran):
     def runner(cmd, **kw): ran.append(list(cmd))
     monkeypatch.setattr(harnesses.subprocess, "run", runner)
@@ -177,7 +189,7 @@ def test_register_detected_registers_only_what_is_there_and_says_so(tmp_home, tm
     assert code == 0 and ran == [["a-add", harnesses.launcher_path()]]            # b already registered, c not detected
     assert "A:" in out and "B: already registered" in out
     import re
-    assert not re.search(r"\bC\b", out)                                          # C (undetected) never mentioned by name
+    assert not re.search(r"\bC\b(?!:)", out)                                          # C (undetected) never mentioned by name
     assert instr.read_text().count(harnesses.OFFER_LINE) == 1
     assert out.count("slopymemory is set up.") == 1                              # once, not once per harness
     monkeypatch.setattr(harnesses, "KNOWN", [hs[2]])
@@ -207,7 +219,7 @@ def test_summary_cli_is_read_only_and_never_fails(tmp_home, tmp_path, monkeypatc
 # --- uninstall -----------------------------------------------------------------------------------------------------
 
 def _installed_home(tmp_home, tmp_path, monkeypatch, fake_pg, stores=("one", "two")):
-    venv = tmp_home / "venv" / "bin"; venv.mkdir(parents=True); (venv / "python").write_text("")
+    py = platform_ops.venv_program(tmp_home / "venv", "python"); py.parent.mkdir(parents=True); py.write_text("")
     (tmp_home / "logs").mkdir(); (tmp_home / "logs" / "one.log").write_text("log")
     (tmp_home / "pg").mkdir(); (tmp_home / "pg" / "PG_VERSION").write_text("18")
     for i, name in enumerate(stores):
@@ -260,6 +272,18 @@ def test_uninstall_data_asks_a_third_time_by_name_and_drops_through_each_backend
     assert "system" in fake_pg.asked and "embedded" in fake_pg.asked                # each store's OWN backend
     assert not (tmp_home / "stores").exists() and not (tmp_home / "pg").exists() and not (tmp_home / "venv").exists()
     assert not tmp_home.exists()                                                     # nothing left: the home goes too
+
+
+def test_uninstall_data_removes_the_embedded_postgres_port_and_password_files(tmp_home, tmp_path, monkeypatch, fake_pg):
+    """On TCP (Windows) the cluster's port and password are kept beside its data dir; they go with it."""
+    _installed_home(tmp_home, tmp_path, monkeypatch, fake_pg)
+    _fake_harnesses(tmp_path, monkeypatch, [])
+    monkeypatch.setattr(srv, "stop", lambda st: True)
+    (tmp_home / "pg-port").write_text("8899\n"); (tmp_home / "pg-password").write_text("127.0.0.1:*:*:postgres:x\n")
+    code, out = run(["uninstall", "--data", "--yes"], stdin="y\n")
+    assert code == 0 and not tmp_home.exists()
+    preview = next(l for l in out.splitlines() if l.startswith("  --data:"))
+    assert str(tmp_home / "pg-port") in preview and str(tmp_home / "pg-password") in preview
 
 
 def test_uninstall_data_with_yes_still_asks_the_third_question(tmp_home, tmp_path, monkeypatch, fake_pg):
@@ -551,7 +575,8 @@ def test_register_adds_the_session_hook_once(tmp_home, tmp_path, monkeypatch):
     code, out = run(["register", "--detected", "--yes"])
     assert code == 0 and f"session-start hook added to {settings}" in out
     assert claude_hook.state(settings, harnesses.hook_command()) == "present"
-    assert harnesses.hook_command().endswith("/venv/bin/slopymem session-notice")
+    quote = '"' if WINDOWS else ""
+    assert harnesses.hook_command().endswith(f"{platform_ops.venv_program(Path('venv'), 'slopymem')}{quote} session-notice")
     h2, _ = _hook_harness(tmp_path, monkeypatch, ran, registered=True)
     code, out = run(["register", "--detected", "--yes"])
     assert code == 0 and "hook added" not in out
@@ -596,19 +621,19 @@ def test_a_broken_settings_file_does_not_fail_register_and_is_left_alone(tmp_hom
 def _bin(tmp_path, monkeypatch, on_path=True):
     b = tmp_path / "ubin"
     monkeypatch.setenv("XDG_BIN_HOME", str(b))
-    monkeypatch.setenv("PATH", (str(b) + os.pathsep if on_path else "") + "/usr/bin:/bin")
-    cmd = paths.home() / "venv" / "bin" / "slopymem"                  # the command the link points to must exist
+    monkeypatch.setenv("PATH", (str(b) + os.pathsep if on_path else "") + os.pathsep.join(["/usr/bin", "/bin"]))
+    cmd = platform_ops.venv_program(paths.home() / "venv", "slopymem")                  # the command the link points to must exist
     cmd.parent.mkdir(parents=True, exist_ok=True); cmd.write_text("#!x\n")
     return b
 
 
 def test_link_command_asks_links_and_is_idempotent(tmp_home, tmp_path, monkeypatch):
     b = _bin(tmp_path, monkeypatch)
-    target = tmp_home / "venv" / "bin" / "slopymem"
+    target = platform_ops.venv_program(tmp_home / "venv", "slopymem")
     code, out = run(["link-command"], stdin="y\n")
-    assert code == 0 and f"put slopymem on your PATH: link {b / 'slopymem'} -> {target}?" in out
+    assert code == 0 and f"put slopymem on your PATH: link {cl.link(b)} -> {target}?" in out
     assert f"slopymem linked in {b}" in out and "not on your PATH" not in out
-    assert os.readlink(b / "slopymem") == str(target)
+    assert cl.points_to(cl.link(b)) == target
     code, out = run(["link-command", "--yes"])
     assert code == 0 and "already" in out
     assert any(l.strip() == f"The command: slopymem (linked in {b})" for l in harnesses.summary())
@@ -617,16 +642,17 @@ def test_link_command_asks_links_and_is_idempotent(tmp_home, tmp_path, monkeypat
 def test_link_command_says_how_when_the_folder_is_not_on_path(tmp_home, tmp_path, monkeypatch):
     b = _bin(tmp_path, monkeypatch, on_path=False)
     code, out = run(["link-command", "--yes"])
-    assert code == 0 and f"{b} is not on your PATH" in out and f'export PATH="{b}:$PATH"' in out
+    assert code == 0 and f"{b} is not on your PATH" in out
+    assert (str(b) in out.rstrip().splitlines()[-1]) if WINDOWS else f'export PATH="{b}:$PATH"' in out
 
 
 def test_link_command_declined_or_foreign_is_not_a_failure(tmp_home, tmp_path, monkeypatch):
     b = _bin(tmp_path, monkeypatch)
     code, out = run(["link-command"], stdin="n\n")
-    assert code == 0 and "not linked; the command is" in out and not (b / "slopymem").exists()
-    b.mkdir(); (b / "slopymem").write_text("theirs")
+    assert code == 0 and "not linked; the command is" in out and not cl.link(b).exists()
+    b.mkdir(); cl.link(b).write_text("theirs")
     code, out = run(["link-command", "--yes"])
-    assert code == 0 and "not slopymemory's" in out and (b / "slopymem").read_text() == "theirs"
+    assert code == 0 and "not slopymemory's" in out and cl.link(b).read_text() == "theirs"
 
 
 def test_uninstall_lists_and_removes_the_command_link_but_never_a_foreign_one(tmp_home, tmp_path, monkeypatch, fake_pg):
@@ -636,8 +662,8 @@ def test_uninstall_lists_and_removes_the_command_link_but_never_a_foreign_one(tm
     run(["link-command", "--yes"])
     code, out = run(["uninstall"], stdin="y\ny\n")
     head = out[:out.index("remove these?")]
-    assert code == 0 and f"the command link {b / 'slopymem'}" in head
-    assert f"removed the command link {b / 'slopymem'}" in out and not (b / "slopymem").is_symlink()
+    assert code == 0 and f"the command link {cl.link(b)}" in head
+    assert f"removed the command link {cl.link(b)}" in out and not cl.link(b).exists()
 
 
 def test_a_no_at_install_time_is_remembered_and_an_explicit_run_asks_again(tmp_home, tmp_path, monkeypatch):
@@ -646,11 +672,11 @@ def test_a_no_at_install_time_is_remembered_and_an_explicit_run_asks_again(tmp_h
     tmp_home.mkdir(exist_ok=True)
     b = _bin(tmp_path, monkeypatch)
     code, out = run(["link-command", "--installer"], stdin="n\n")
-    assert code == 0 and not (b / "slopymem").exists()
+    assert code == 0 and not cl.link(b).exists()
     code, out = run(["link-command", "--installer", "--yes"])
-    assert code == 0 and "you said no earlier" in out and "slopymem link-command" in out and not (b / "slopymem").exists()
+    assert code == 0 and "you said no earlier" in out and "slopymem link-command" in out and not cl.link(b).exists()
     code, out = run(["link-command"], stdin="y\n")
-    assert code == 0 and (b / "slopymem").is_symlink()
+    assert code == 0 and cl.points_to(cl.link(b)) is not None
     code, out = run(["link-command", "--installer"], stdin="")
     assert "already linked" in out
 
@@ -668,18 +694,18 @@ def test_register_existing_only_registers_nothing_new_and_says_what_waits(tmp_ho
 def test_link_command_existing_only_with_no_link_makes_none_and_asks_nothing(tmp_home, tmp_path, monkeypatch):
     b = _bin(tmp_path, monkeypatch)
     code, out = run(["link-command", "--installer", "--existing-only"], stdin="y\n")
-    assert code == 0 and not (b / "slopymem").exists() and "?" not in out
+    assert code == 0 and not cl.link(b).exists() and "?" not in out
     assert "offer waiting: " in out
-    b.mkdir(); (b / "slopymem").write_text("theirs")                            # foreign: left, no question
+    b.mkdir(); cl.link(b).write_text("theirs")                            # foreign: left, no question
     code, out = run(["link-command", "--installer", "--existing-only", "--yes"])
-    assert code == 0 and (b / "slopymem").read_text() == "theirs"
+    assert code == 0 and cl.link(b).read_text() == "theirs"
 
 
 def test_link_command_existing_only_repoints_a_stale_link_of_ours(tmp_home, tmp_path, monkeypatch):
     b = _bin(tmp_path, monkeypatch); b.mkdir()
-    (b / "slopymem").symlink_to(tmp_path / "old" / "venv" / "bin" / "slopymem")
+    platform_ops.write_link(cl.link(b), platform_ops.venv_program(tmp_path / "old" / "venv", "slopymem"))
     code, out = run(["link-command", "--installer", "--existing-only", "--yes"])
-    assert code == 0 and os.readlink(b / "slopymem") == str(tmp_home / "venv" / "bin" / "slopymem")
+    assert code == 0 and cl.points_to(cl.link(b)) == platform_ops.venv_program(tmp_home / "venv", "slopymem")
 
 
 def test_record_install_records_the_automatic_update_answer(tmp_home, tmp_path):
@@ -703,8 +729,8 @@ def test_link_command_refuses_a_target_that_does_not_exist(tmp_home, tmp_path, m
     monkeypatch.setenv("SLOPYMEM_PYTHON", str(py))                # no `slopymem` beside this interpreter
     for argv in (["link-command", "--yes"], ["link-command", "--installer", "--yes"]):
         code, out = run(argv)
-        assert code == 0 and f"slopymem not linked: {py.parent / 'slopymem'} does not exist" in out
-        assert len(out.strip().splitlines()) == 1 and not (b / "slopymem").is_symlink()
+        assert code == 0 and f"slopymem not linked: {py.parent / platform_ops.exe('slopymem')} does not exist" in out
+        assert len(out.strip().splitlines()) == 1 and not cl.link(b).exists()
 
 
 def test_uninstall_removes_the_marks_that_only_an_update_may_carry_and_keeps_the_stores(tmp_home, tmp_path, monkeypatch, fake_pg):
@@ -721,9 +747,69 @@ def test_uninstall_removes_the_marks_that_only_an_update_may_carry_and_keeps_the
 
 def test_link_command_words_the_stale_question_as_a_replacement(tmp_home, tmp_path, monkeypatch):
     b = _bin(tmp_path, monkeypatch); b.mkdir()
-    old = tmp_path / "old" / "venv" / "bin" / "slopymem"
-    (b / "slopymem").symlink_to(old)
-    target = tmp_home / "venv" / "bin" / "slopymem"
+    old = platform_ops.venv_program(tmp_path / "old" / "venv", "slopymem")
+    platform_ops.write_link(cl.link(b), old)
+    target = platform_ops.venv_program(tmp_home / "venv", "slopymem")
     code, out = run(["link-command"], stdin="n\n")
     assert f"replace the slopymem link in {b} (it points to {old}) with one to {target}?" in out
-    assert os.readlink(b / "slopymem") == str(old)
+    assert cl.points_to(cl.link(b)) == old
+
+
+def test_uninstall_lists_and_removes_this_home_s_scheduled_tasks_after_the_servers_stop(tmp_home, tmp_path,
+                                                                                        monkeypatch, fake_pg):
+    """Windows: the tasks that start this home's servers and Postgres (platform_ops.list_tasks / remove_tasks, which
+    are this home's only, and nothing on Linux) are named in the list and removed once nothing they started runs."""
+    _installed_home(tmp_home, tmp_path, monkeypatch, fake_pg)
+    _fake_harnesses(tmp_path, monkeypatch, [])
+    names = ["\\slopymemory\\abcd1234-store-one", "\\slopymemory\\abcd1234-postgres"]
+    order = []
+    monkeypatch.setattr(platform_ops, "list_tasks", lambda home: names if home == tmp_home else [])
+    monkeypatch.setattr(platform_ops, "remove_tasks", lambda home, purposes=(): (order.append("tasks"), names)[1])
+    monkeypatch.setattr(fake_pg, "stop", lambda: (order.append("pg"), True)[1])
+    (tmp_home / "run").mkdir(); (tmp_home / "run" / "store-one.result.json").write_text("{}")   # the starts' results
+    code, out = run(["uninstall"], stdin="y\ny\n")
+    assert not (tmp_home / "run").exists()
+    head = out[:out.index("remove these?")]
+    assert code == 0 and f"the Scheduled Tasks {', '.join(names)}" in head
+    assert order == ["pg", "tasks"] and f"removed the Scheduled Task {names[1]}" in out
+    assert out.index(f"removed the Scheduled Task {names[0]}") < out.index(f"removed {tmp_home / 'venv'}")
+
+
+def test_uninstall_says_when_a_scheduled_task_could_not_be_removed_and_goes_on(tmp_home, tmp_path, monkeypatch, fake_pg):
+    _installed_home(tmp_home, tmp_path, monkeypatch, fake_pg)
+    _fake_harnesses(tmp_path, monkeypatch, [])
+    monkeypatch.setattr(platform_ops, "list_tasks", lambda home: ["\\slopymemory\\abcd1234-store-one"])
+
+    def refuse(home, purposes=()):
+        raise OSError("Scheduled Task not deleted: \\slopymemory\\abcd1234-store-one: ERROR: Access is denied.")
+
+    monkeypatch.setattr(platform_ops, "remove_tasks", refuse)
+    code, out = run(["uninstall"], stdin="y\ny\n")
+    assert code == 1 and "Access is denied." in out and not (tmp_home / "venv").exists()
+
+
+def test_uninstall_sweeps_start_requests_first_and_tells_the_task_names_when_they_cannot_be_listed(
+        tmp_home, tmp_path, monkeypatch, fake_pg):
+    """A left request holds environment values: it goes even when the uninstall ends early because Postgres did not
+    stop. Tasks that cannot be listed are named from the stores."""
+    _installed_home(tmp_home, tmp_path, monkeypatch, fake_pg)
+    _fake_harnesses(tmp_path, monkeypatch, [])
+    swept, purposes = [], []
+    monkeypatch.setattr(platform_ops, "sweep_requests", lambda home: swept.append(home))
+
+    def unreadable(home):
+        raise OSError("The task image is corrupt.")
+    monkeypatch.setattr(platform_ops, "list_tasks", unreadable)
+    monkeypatch.setattr(platform_ops, "remove_tasks", lambda home, p=(): (purposes.extend(p), [])[1])
+    real_stop = fake_pg.stop
+
+    def stuck():
+        raise RuntimeError("still running")
+    monkeypatch.setattr(fake_pg, "stop", stuck)
+    code, out = run(["uninstall"], stdin="y\ny\n")
+    assert code == 1 and swept == [tmp_home] and not purposes
+    monkeypatch.setattr(fake_pg, "stop", real_stop)
+    code, out = run(["uninstall"], stdin="y\ny\n")
+    stores = [f"store-{p.name}" for p in sorted((tmp_home / "stores").iterdir())]
+    assert stores and purposes == [*stores, "postgres"]
+    assert all(platform_ops.task_name(tmp_home, p) in out for p in purposes)
