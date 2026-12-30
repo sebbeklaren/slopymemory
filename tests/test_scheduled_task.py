@@ -868,3 +868,23 @@ def test_a_starter_that_cannot_start_pg_ctl_leaves_the_direct_start_as_the_last_
     monkeypatch.setattr(platform_ops.subprocess, "run", run)
     platform_ops.run_outside_session(tmp_path / "home", "postgres", ["pg_ctl"], timeout=5, note_log=note)
     assert "started directly instead" in note.read_text(encoding="utf-8").splitlines()[-1]
+
+
+@pytest.mark.parametrize("name", ["HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_HOME", "XDG_CACHE_HOME", "HF_MODULES_CACHE",
+                                  "HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"])
+def test_a_windows_server_looks_for_the_model_where_the_install_put_it(name):
+    """huggingface_hub and transformers read these; a server not given one looks in another folder, offline."""
+    assert platform_ops._windows_env({name: "x"}, server=True) == {name: "x"}
+
+
+@pytest.mark.parametrize("name", ["HF_TOKEN", "HF_API_TOKEN", "HF_OIDC_ID_TOKEN", "hf_api_token", "PGP_PASSPHRASE", "PGP_HOME",
+                                  "PG_SECRET", "PYTHON_KEYRING_PASSWORD", "TORCH_API_KEY"])
+def test_a_secret_does_not_reach_a_windows_server_by_its_prefix_but_does_when_named(name):
+    assert platform_ops._windows_env({name: "s"}, server=True) == {}
+    assert platform_ops._windows_env({name: "s", "SLOPYMEM_SERVER_ENV": name}, server=True)[name] == "s"
+    assert platform_ops._windows_env({name: "s"}, server=True, keep=[name]) == {name: "s"}
+
+
+@pytest.mark.parametrize("name", ["HF_TOKEN_PATH", "PGPASSWORD", "PGPASSFILE", "PGSSLKEY", "TOKENIZERS_PARALLELISM"])
+def test_a_setting_that_only_looks_like_a_secret_or_that_libpq_needs_reaches_a_windows_server(name):
+    assert platform_ops._windows_env({name: "x"}, server=True) == {name: "x"}

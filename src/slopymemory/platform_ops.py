@@ -186,11 +186,14 @@ _SYSTEM_ENV = frozenset("""PATH PATHEXT SYSTEMROOT SYSTEMDRIVE WINDIR COMSPEC OS
     PROCESSOR_ARCHITECTURE PROCESSOR_ARCHITEW6432 PROCESSOR_IDENTIFIER PROCESSOR_LEVEL PROCESSOR_REVISION TZ LANG""".split())
 # The server: its own settings, libpq's (a system Postgres), the model cache's and the network's to reach it, and the
 # numeric libraries' thread counts.
-_SERVER_ENV = frozenset("""DATABASE_URL XDG_CACHE_HOME HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY SSL_CERT_FILE SSL_CERT_DIR
-    REQUESTS_CA_BUNDLE CURL_CA_BUNDLE""".split())
+_SERVER_ENV = frozenset("""DATABASE_URL XDG_CACHE_HOME HUGGINGFACE_HUB_CACHE HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY
+    SSL_CERT_FILE SSL_CERT_DIR REQUESTS_CA_BUNDLE CURL_CA_BUNDLE""".split())
 _SERVER_ENV_PREFIXES = ("AM_", "SLOPYMEM_", "PG", "PYTHON", "HF_", "TRANSFORMERS_", "TOKENIZERS_", "TORCH_", "OMP_", "MKL_",
                         "KMP_", "OPENBLAS_", "NUMEXPR_", "NUMBA_", "CUDA_")
-_NEVER_ENV = frozenset({"HF_TOKEN"})          # the model is public
+# A name that only a prefix lets through is held back when the rest of it says it is a secret (the model is public: no
+# token is needed), except a path to one and what libpq connects with. PGP_ is not Postgres's.
+_SECRET_WORDS = ("TOKEN", "KEY", "SECRET", "PASSWORD", "PASSPHRASE")
+_NOT_HELD_BACK = frozenset({"HF_TOKEN_PATH", "PGPASSWORD", "PGSSLKEY"})
 SERVER_ENV_VAR = "SLOPYMEM_SERVER_ENV"        # more names to pass on, separated by commas
 
 
@@ -379,8 +382,9 @@ def sweep_requests(home: Path, purpose: str | None = None) -> None:
 
 
 def _windows_env(env: dict[str, str], server: bool, keep: Iterable[str] = ()) -> dict[str, str]:
-    """The part of `env` a program started on Windows gets, by either start: the system's variables; for a server also what it reads, the names
-    in `keep` and those the user names in SLOPYMEM_SERVER_ENV. Windows names ignore case."""
+    """The part of `env` a program started on Windows gets, by either start: the system's variables; for a server also
+    what it reads (less what looks like a secret), the names in `keep` and those the user names in SLOPYMEM_SERVER_ENV,
+    whatever they are called. Windows names ignore case."""
     names = _SYSTEM_ENV
     if server:
         asked = (n.strip() for n in env.get(SERVER_ENV_VAR, os.environ.get(SERVER_ENV_VAR, "")).split(","))
@@ -389,7 +393,12 @@ def _windows_env(env: dict[str, str], server: bool, keep: Iterable[str] = ()) ->
 
     def passed(name: str) -> bool:
         name = name.upper()
-        return name in names or (server and name.startswith(_SERVER_ENV_PREFIXES) and name not in _NEVER_ENV)
+        if name in names or not server:
+            return name in names
+        prefix = next((p for p in _SERVER_ENV_PREFIXES if name.startswith(p)), None)
+        if prefix is None or name.startswith("PGP_"):
+            return False
+        return name in _NOT_HELD_BACK or not any(w in name[len(prefix):] for w in _SECRET_WORDS)
 
     return {k: v for k, v in env.items() if passed(k)}
 
@@ -454,7 +463,9 @@ def _start_through_task(home: Path, purpose: str, args: list[str], *, env: dict,
 def _wait_for_starter(p: dict[str, Path], nonce: str, program: str, home: str) -> TaskStarted:
     """Until the starter says the program started. Past TASK_START_S the request is taken back; a request that is no
     longer there (or is being read) was taken by the starter, which may be starting the program this moment: it is
-    waited for TASK_TAKEN_S more, never answered with a second start."""
+    waited for TASK_TAKEN_S more. OSError makes the caller start the program directly, so two rare double starts remain:
+    a starter silent for longer than both waits that starts it after all, and (before this wait) a `schtasks /Run` that
+    timed out although the task ran."""
     deadline, taken = time.monotonic() + TASK_START_S, False
     while True:
         r = TaskStarted(p["result"], nonce, 0).read()

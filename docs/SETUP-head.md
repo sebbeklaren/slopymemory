@@ -102,8 +102,9 @@ while you are logged on at the desktop.
 
 On Windows a server gets only part of your environment, because its task is handed it in a file (yours alone, deleted as
 soon as it is read); a direct start passes the same part. It is the system's variables, proxy and certificate settings, and those of slopymemory (`AM_`,
-`SLOPYMEM_`), Postgres (`PG`), Python, the model cache (`HF_`, not `HF_TOKEN`) and the numeric libraries. API keys stay
-out. To pass on more, name them in `SLOPYMEM_SERVER_ENV`, separated by commas, or set them in the store's `store.toml`
+`SLOPYMEM_`), Postgres (`PG`), Python, the model cache (`HF_`) and the numeric libraries. API keys stay
+out, also when such a name holds TOKEN, KEY, SECRET, PASSWORD or PASSPHRASE (libpq's `PGPASSWORD` and `PGSSLKEY` are passed).
+To pass on more, name them in `SLOPYMEM_SERVER_ENV`, separated by commas, or set them in the store's `store.toml`
 under `[env]`.
 
 A home you moved or deleted by hand leaves its tasks behind. They do nothing, since nothing runs them; delete them in the
