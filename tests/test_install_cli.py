@@ -322,6 +322,8 @@ def test_uninstall_data_keeps_a_store_whose_server_may_still_run_and_ends_there(
     _installed_home(tmp_home, tmp_path, monkeypatch, fake_pg)
     _fake_harnesses(tmp_path, monkeypatch, [])
     waits = []
+    monkeypatch.setattr(cli.hm, "status", lambda: {"claude": "off (slopymemory)"})
+    monkeypatch.setattr(cli.hm, "turn_on", lambda t, choose: "its own memory is on again")
 
     def stop(st, wait_s=10.0):
         waits.append(wait_s)
@@ -336,6 +338,7 @@ def test_uninstall_data_keeps_a_store_whose_server_may_still_run_and_ends_there(
     assert {"stop": "server pid 7 did not exit", "lock": str(Store.load("one").lock_file()), "foreign": "held by pid 7"}[why] in out
     last = out[out.index("no store was removed"):]
     assert "store one" in last and "store two" not in last and "uninstall --data" in last
+    assert "harness memory (claude) was already restored above" in last
     assert ("not this store's server" in last) is (why == "foreign") and ("could not be stopped" in last) is (why != "foreign")
     assert Store.exists("one") and Store.exists("two") and (tmp_home / "venv").exists() and (tmp_home / "pg").exists()
 

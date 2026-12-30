@@ -148,7 +148,7 @@ def test_stop_reports_a_port_that_answers_with_no_visible_owner(tmp_home, fake_h
     monkeypatch.setattr(server, "pid_on_port", lambda port: None)
     with pytest.raises(RuntimeError) as e:
         server.stop(st)
-    assert "no owning process" in str(e.value) and "SETUP.md#servers" in str(e.value)
+    assert isinstance(e.value, server.NotOurs) and "no owning process" in str(e.value) and "SETUP.md#servers" in str(e.value)
 
 
 def test_stop_raises_when_the_server_ignores_sigterm_so_remove_cannot_drop_a_live_database(tmp_home, monkeypatch):

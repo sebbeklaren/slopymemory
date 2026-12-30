@@ -33,6 +33,7 @@ class Store:
     _buffer = ()
     def __init__(self, embedder=None): pass
     def warmup(self): pass
+    def settle(self, conn): pass
     def retry_fit(self, conn): pass
     @staticmethod
     def _has_row(conn, memory_id): return memory_id in rows()

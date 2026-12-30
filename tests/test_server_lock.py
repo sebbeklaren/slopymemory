@@ -54,6 +54,9 @@ server.LiveStore = type("LiveStore", (ls.LiveStore,), {
     "__init__": lambda self, e: ls.LiveStore.__init__(self, e, fit_fn=lambda *a: Fit.run(*a))})
 held_at("warmup", ls.LiveStore, "warmup")
 held_at("drain", server, "_drain")
+held_at("commit", ls.LiveStore, "_place", lambda *a: a[2].endswith("1"))          # in the transaction, the first memory in it
+held_at("rename", ls.platform_ops, "replace_durably", lambda tmp, path: str(path).endswith("projector.pkl"))   # committed
+held_at("clear", ls.LiveStore, "_wal_clear")                                       # committed, and the projector has its name
 held_at("schema", server.m3, "apply_schema")      # inside _ensure_schema: the first half of the schema is there
 held_at("save", handlers, "memory_save", lambda *a: a[3] == "the save in flight")      # not the drain's own saves
 server.main()
@@ -122,7 +125,7 @@ class World:
         assert len(rows) == len(self.ids) + extra and self.ids <= set(rows)
         assert nodes == dict.fromkeys(rows, 1)
         assert not list((self.state / "held").iterdir()) and not (self.state / "held-failed").exists()
-        assert not (self.state / "m3_buffer.jsonl").exists()
+        assert not (self.state / "m3_buffer.jsonl").exists() and not (self.state / "projector.pkl.new").exists()
         from agent_memory.spaces.coordinate_sources import load_projector
         assert load_projector(str(self.state / "projector.pkl")) is not None
 
@@ -144,13 +147,15 @@ def db_world(tmp_path, free_port, monkeypatch):
     if not pg.can_provision():
         pytest.skip("no slopymem_template and not a superuser — " + provision.TEMPLATE_HINT)
     monkeypatch.syspath_prepend(FAKES)             # the stub projector's class, to load what the server wrote
-    name = f"slopymem_test_lock_{os.getpid()}"
+    name = f"slopymem_test_lock_{os.getpid()}_{free_port}"      # its own: a drop that fails is one error, not all that follow
     pg.create_database(name)
     url = os.environ.get("TEST_DATABASE_URL", "postgresql:///x_test").rsplit("/", 1)[0] + "/" + name
     w = World(tmp_path, free_port, url)
     yield w
-    w.end()
-    subprocess.run(["dropdb", "--force", name], check=True)
+    try:
+        w.end()
+    finally:
+        subprocess.run(["dropdb", "--force", name], check=True)
 
 
 def _busy(w, second, holder):
@@ -222,6 +227,98 @@ def test_a_killed_holder_does_not_keep_the_next_server_from_the_store(db_world):
     second = w.start()
     w.until(lambda: probe(w.port), second)
     w.check_whole()
+
+
+def _ended_at(w, point, how="kill"):
+    """A start that ends at once at that point of its work."""
+    (w.here / "reached").unlink(missing_ok=True)
+    p = w.start(hold_at=point)
+    w.until((w.here / "reached").exists, p)
+    if how == "kill":
+        p.kill()
+    else:                                          # `slopymem stop` as Windows does it: no request, the process is ended
+        from slopymemory import server as launcher
+        from slopymemory.store import Store
+        st = Store(name="s", dialect="coding", port=w.port, database="s", postgres="system",
+                   env={"AM_M3_BUFFER_PATH": w.env["AM_M3_BUFFER_PATH"]})
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(platform_ops, "stop_process", lambda pid: os.kill(pid, signal.SIGKILL))
+            assert launcher.stop(st) is True
+    p.wait(10)
+
+
+@pytest.mark.pg
+@pytest.mark.linux_only
+@pytest.mark.parametrize("how", ["kill", "stop"])
+@pytest.mark.parametrize("point", ["commit", "rename", "clear"])
+def test_a_server_ended_during_its_fit_leaves_a_store_that_starts_and_places_nothing_twice(db_world, point, how):
+    w = db_world
+    w.seed(4, 0)
+    _ended_at(w, point, how)
+    assert (w.state / "m3_buffer.jsonl").exists()
+    p = w.start()
+    w.until(lambda: probe(w.port), p)
+    w.check_whole()
+    assert p.text().count("the saves buffered before the first fit:") == 1, p.text()
+
+
+@pytest.mark.embed
+@pytest.mark.pg
+@pytest.mark.linux_only
+def test_after_a_kill_the_real_projector_is_found_not_fitted_again(db_world):
+    w = db_world
+    w.env.update(REAL_MODEL="1", AM_M3_BOOTSTRAP_N="12")
+    w.seed(12, 0)
+    _ended_at(w, "rename")
+    fitted = (w.state / "projector.pkl.new").read_bytes()
+    w.until(lambda: probe(w.port), w.start())
+    w.check_whole()
+    assert (w.state / "projector.pkl").read_bytes() == fitted
+
+
+@pytest.mark.pg
+@pytest.mark.linux_only
+@pytest.mark.parametrize("points", [("rename", "rename"), ("rename", "clear"), ("rename", "clear", "clear")])
+def test_a_server_ended_again_while_it_recovers_changes_nothing_of_that(db_world, points):
+    w = db_world
+    w.seed(4, 0)
+    for point in points:
+        _ended_at(w, point)
+    w.until(lambda: probe(w.port), w.start())
+    w.check_whole()
+
+
+@pytest.mark.pg
+@pytest.mark.linux_only
+@pytest.mark.parametrize("point", ["commit", "clear"])
+def test_a_server_ended_while_it_places_the_missing_ones_places_them_once(db_world, point):
+    """The state two servers at once left: a store that is fitted, and a buffer with saves the database does not have."""
+    w = db_world
+    w.seed(3, 0)
+    p = w.start()
+    w.until(lambda: probe(w.port), p); p.kill(); p.wait(10)
+    more = [_record(i) for i in (0x21, 0x22)]
+    (w.state / "m3_buffer.jsonl").write_text("".join(json.dumps(r) + "\n" for r in more), encoding="utf-8")
+    w.ids |= {r["memory_id"] for r in more}
+    _ended_at(w, point)
+    w.until(lambda: probe(w.port), w.start())
+    w.check_whole()
+
+
+@pytest.mark.pg
+@pytest.mark.linux_only
+def test_a_projector_beside_an_empty_database_ends_the_start_with_the_reason(db_world, monkeypatch):
+    w = db_world
+    w.seed(3, 1)
+    from agent_memory.spaces.coordinate_sources import save_projector
+    from tests_support_fakes import Proj
+    save_projector(Proj(), str(w.state / "projector.pkl"))
+    p = w.start()
+    assert p.wait(60) == 1, p.text()
+    last = p.text().splitlines()[-1]
+    assert "another database" in last and "SETUP.md" in last and "Traceback" not in p.text()
+    assert (w.state / "m3_buffer.jsonl").exists() and len(list((w.state / "held").glob("*.json"))) == 1
+    assert json.loads((w.state / "db-status.json").read_text())["state"] == "refused"
 
 
 HOLDER = """import sys, time

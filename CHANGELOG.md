@@ -18,6 +18,12 @@ Restart your stores: `slopymem stop <name>` then `slopymem start <name>` (an aut
   same port.
 - Fixed: `slopymem remove` lets no session start the store while it is being removed. `slopymem uninstall --data`
   removes no store when one of them cannot be stopped; before, it dropped its database under the running server.
+- Fixed: a server that is ended while it places a new store's first memories (on Windows `slopymem stop` does that) no longer
+  leaves a store that refuses to start, or that has these memories placed twice. The next start finishes the work. A store
+  that 0.7.1 or older left refusing to start this way starts again.
+- Changed: a store whose files belong to another database than the one it is given is shown as such by `slopymem list` and
+  the doctor. When that only shows after the start, saves are kept on disk and searches answer with the reason.
+- New: `slopymem doctor` warns of memories that were placed twice.
 - Fixed: `slopymem update` goes on with the other stores when one does not restart, and says which.
 
 ## 0.7.1

@@ -155,6 +155,8 @@ def cmd_list(a) -> int:
         print("no stores — `slopymem init` in a project directory"); return 0
     for st in stores:
         up = "up" if srv.probe(st.port) else "down"
+        if why := checks.refused(st):
+            up += f" (it refused its database: {why})"
         pg = postgres(st.postgres)
         size = pg.database_size(st.database)
         if size is not None:
@@ -962,7 +964,8 @@ def cmd_uninstall(a) -> int:
             why += [f"the port of {named(foreign)} is held by something that is not this store's server; end it, or give the "
                     f"store another port in its store.toml"] if foreign else []
             return fail(f"no store was removed, nor the venv: {'; '.join(why)} (see above). Then run "
-                        f"`slopymem uninstall --data` again")
+                        f"`slopymem uninstall --data` again"
+                        + (f". The harness memory ({', '.join(restored)}) was already restored above" if restored else ""))
         for st in stores if a.data else []:
             pg = postgres(st.postgres)
             try:

@@ -7,6 +7,7 @@ import logging
 import math
 import os as _os
 import pickle
+from pathlib import Path
 
 import numpy as np
 
@@ -125,10 +126,16 @@ def semantic_coord(projector, embedder, content: str) -> tuple[float, float, flo
 def save_projector(projector, path: str) -> None:
     """Pickle a fitted projector (PCA or UMAP-backed — both picklable). Caller persists after the
     bootstrap/fixed fit. NOTE: UMAP pickles are version-fragile (numba/sklearn/umap-learn) — deps
-    must stay pinned; load_projector re-fits rather than crashing when they drift."""
+    must stay pinned; load_projector re-fits rather than crashing when they drift.
+    Written beside and renamed: under its name there is a whole file that has reached the disk, or none."""
+    from slopymemory import platform_ops
     _os.makedirs(_os.path.dirname(path) or ".", exist_ok=True)
-    with open(path, "wb") as f:
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as f:
         pickle.dump(projector, f)
+        f.flush()
+        _os.fsync(f.fileno())
+    platform_ops.replace_durably(Path(tmp), Path(path))
 
 
 def load_projector(path: str):

@@ -268,6 +268,7 @@ def test_stop_signals_nobody_when_the_holder_of_the_lock_cannot_be_told(st):
     with pytest.raises(RuntimeError) as e:
         server.stop(st, wait_s=1)
     assert time.monotonic() - t0 < 10
+    assert "the file names pid " in str(e.value)
     assert str(st.server_lock()) in str(e.value) and "cannot be told" in str(e.value) and "SETUP.md#servers" in str(e.value)
     assert _runs(st.others[0]) and _runs(st.others[1])
 
@@ -419,13 +420,14 @@ def test_another_homes_server_on_our_port_is_not_ended(st, other_home):
 @pytest.mark.parametrize("buffer", ["m3_buffer.jsonl", None])
 def test_a_relative_buffer_path_is_read_as_the_server_reads_it(st, monkeypatch, buffer):
     """Against the folder the process runs in; without one that can be read, or without the path, it is not known to be ours."""
-    p = subprocess.Popen([sys.executable, "-c", "print('up', flush=True); import time; time.sleep(60)"], cwd=st.path(), stdout=subprocess.PIPE,
+    p = subprocess.Popen([sys.executable, "-c", "import os, time; print(os.getpid(), flush=True); time.sleep(60)"], cwd=st.path(), stdout=subprocess.PIPE,
                          env={**{k: v for k, v in os.environ.items() if k != "AM_M3_BUFFER_PATH"}, "AM_MCP_PORT": str(st.port),
                               **({"AM_M3_BUFFER_PATH": buffer} if buffer else {})})
-    st.others.append(p); p.stdout.readline()
-    assert server._is_this_stores(p.pid, st) is (buffer is not None)
+    st.others.append(p)
+    pid = int(p.stdout.readline())                 # its own, as a server writes it in the lock: on Windows `p` is the venv's launcher, in another folder
+    assert server._is_this_stores(pid, st) is (buffer is not None)
     monkeypatch.setattr(platform_ops, "working_folder", lambda pid: None)
-    assert server._is_this_stores(p.pid, st) is False
+    assert server._is_this_stores(pid, st) is False
 
 
 # --- remove and update, continued ---

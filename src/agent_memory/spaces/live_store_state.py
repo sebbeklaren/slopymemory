@@ -20,6 +20,7 @@ from agent_memory.spaces.memory_supersession import note_memory_supersession, at
 from agent_memory.spaces.related import attach_related
 from agent_memory.spaces import file_refs
 from agent_memory.spaces import early
+from slopymemory import platform_ops
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +54,10 @@ def _normalize_thread(thread) -> str | None:
     return t or None
 
 
+class StoreMismatch(RuntimeError):
+    """The store's files and the database it was given do not belong together; nothing was changed. One line."""
+
+
 class LiveStore:
     def __init__(self, embedder, *, mode=None, bootstrap_n=None, projector=None, fit_fn=cs.fit_semantic):
         """bootstrap_n must be >= 4 for the default UMAP fit_fn (n_samples > dims=3); tests inject
@@ -67,6 +72,8 @@ class LiveStore:
         self._session_nodes = {}    # session_key -> [semantic node_id]; in-memory by design:
                                     # DB keeps memories+edges across restart, only interrupted-session linking is lost
         self._epi = cs.fixed_origin_episodic()
+        self._unsettled = False                    # a buffer file whose saves the database may already have: `settle`
+        self.say = log.warning                     # where `settle` tells what it found and did (the server: its log)
         self.facet_projectors = {}                 # multi-space retrieval: {space: projector}; empty = feature OFF.
         self._facet_projectors_loaded = False      # load-once latch (warmup OR first retrieve)
 
@@ -90,33 +97,30 @@ class LiveStore:
                      len(loaded), settings.m3_facet_projector_dir, sorted(loaded))
 
     def warmup(self) -> None:
-        """At server start: warm-load a persisted projector if present (survives restart); else for
-        `fixed` mode fit once on the background corpus; `bootstrap` stays cold — but first recover
-        any WAL left by a pre-warm restart (the buffered saves are real content, e.g. interview
-        answers; losing them silently is the failure this removes). A WAL alongside a warm/fixed
-        path is inconsistent (fit clears it) -> fail loud, don't guess."""
+        """At server start, without the database: warm-load a persisted projector if present (survives restart); else for
+        `fixed` mode fit once on the background corpus; `bootstrap` stays cold. A buffer file left by a restart before
+        the fit is read (the buffered saves are real content, e.g. interview answers), and what it means is for the
+        database to say, at the first connection: `settle`. `fixed` mode never buffers -> fail loud, don't guess."""
         from datetime import datetime
         self._ensure_facet_projectors()             # multi-space retrieval: independent of the semantic warm state
         wal = Path(settings.m3_buffer_path)
-        loaded = cs.load_projector(settings.m3_projector_path)
-        if loaded is not None:
-            if wal.exists():
-                raise RuntimeError(
-                    f"buffer WAL {wal} exists alongside a persisted projector — fit should have "
-                    "cleared it; refusing to guess (inspect + remove or replay manually)")
-            self.projector = loaded
-            return
+        if self.mode == "fixed" and wal.exists():
+            raise RuntimeError(
+                f"buffer WAL {wal} exists but mode=fixed never buffers — mode/state mismatch; "
+                "refusing to guess (inspect + remove or replay manually)")
+        if not wal.exists():
+            loaded = cs.load_projector(settings.m3_projector_path)
+            if loaded is not None:
+                self.projector = loaded
+                return
         if self.mode == "fixed":
-            if wal.exists():
-                raise RuntimeError(
-                    f"buffer WAL {wal} exists but mode=fixed never buffers — mode/state mismatch; "
-                    "refusing to guess (inspect + remove or replay manually)")
             with open(settings.m3_background_corpus_path, encoding="utf-8") as f:
                 bg = [ln.strip() for ln in f if ln.strip() and not ln.startswith("#")]
             self.projector = self.fit_fn(self.embedder, bg)
             cs.save_projector(self.projector, settings.m3_projector_path)
             return
-        if wal.exists():                                        # bootstrap cold path: recover
+        if wal.exists():                                        # recover
+            self._unsettled = True
             for ln in wal.read_text(encoding="utf-8").splitlines():
                 if not ln.strip():
                     continue
@@ -195,20 +199,75 @@ class LiveStore:
             cur.execute("SELECT 1 FROM m3_memory WHERE memory_id = %s", (memory_id,))
             return cur.fetchone() is not None
 
+    @staticmethod
+    def _new_projector() -> Path:
+        return Path(settings.m3_projector_path + ".new")
+
+    def _in_database(self, conn) -> set:
+        """Which of the buffer's memories have a row: a save is one transaction, so a row means it is placed."""
+        with conn.cursor() as cur:
+            cur.execute("SELECT memory_id FROM m3_memory WHERE memory_id = ANY(%s)", ([b[0] for b in self._buffer],))
+            return {row[0] for row in cur.fetchall()}
+
+    def settle(self, conn) -> None:
+        """Make the store's files say what its database says, before anything else is done with a buffer that was read
+        from disk, or whose fit failed. The fit writes the projector as `.new`, commits, gives it its name, and deletes the
+        buffer file; a server can end after any of these steps, also of this one. Two servers at once (0.7.1 and older) could
+        leave a buffer beside a projector too. One line says what was found and done.
+
+        The kept projector is used, never a new fit where one loads: the same texts in the same order gave the same
+        positions when measured, but in another order points moved by several times the width of the whole map, and
+        another version of the libraries may move them too."""
+        if not self._unsettled:
+            return
+        n, there = len(self._buffer), self._in_database(conn)
+        projector, new = cs.load_projector(settings.m3_projector_path), False
+        if projector is None and there:
+            projector = cs.load_projector(str(self._new_projector()))
+            new = projector is not None
+        found = f"the saves buffered before the first fit: {n} in {settings.m3_buffer_path}, {len(there)} of them in the database"
+        if projector is not None:
+            if n and not there and conn.execute("SELECT 1 FROM m3_memory LIMIT 1").fetchone() is None:
+                raise StoreMismatch(
+                    f"{found}, which holds no memory at all, but the store has been fitted ({settings.m3_projector_path}): this "
+                    "looks like another database, not like a crash; nothing was changed — see SETUP.md#one-server-per-store")
+            self._place_buffer(conn, projector, new=new)
+            self.say(f"{found}; " + (f"{n - len(there)} placed now with the store's projector" if n > len(there) else
+                                     "the interrupted fit was complete") + "; the buffer file is deleted")
+        elif there and n >= self.bootstrap_n:
+            self._fit_and_place(conn)
+            self.say(f"{found}, and no projector that can be read; fitted again and {n - len(there)} placed. The positions of the "
+                     f"{len(there)} are right only if this fit equals the lost one")
+        else:
+            if not there:
+                self._new_projector().unlink(missing_ok=True)   # of a fit that was never committed
+            self._unsettled = False
+            self.say(f"{found}; they wait for the first fit, at {self.bootstrap_n}")
+
     def _fit_and_place(self, conn) -> dict:
-        """Fit the semantic projector on the buffered texts, then replay every buffered save through _place (which
-        places each memory's facets AND concepts too) — all in one transaction. The projector is adopted, persisted
-        and the buffer file cleared only after the commit; on any failure the store stays cold with the buffer
-        whole and nothing placed, and the failure propagates. Returns {memory_id: (placed, deferred,
-        concepts_placed)} so the triggering save() can report ITS own facet/concept placement accurately."""
+        """Fit the semantic projector on the buffered texts and place the buffer with it. The projector is on disk before
+        the commit: after a crash it is found, not computed again (`settle` says why)."""
         projector = self.fit_fn(self.embedder, [b[1] for b in self._buffer])
+        self._unsettled = True                       # until the end: a commit whose answer is lost may have happened
+        cs.save_projector(projector, str(self._new_projector()))
+        return self._place_buffer(conn, projector, new=True)
+
+    def _place_buffer(self, conn, projector, *, new: bool) -> dict:
+        """Replay every buffered save that the database does not have through _place (which places each memory's
+        facets AND concepts too) — all in one transaction. The projector is adopted, its file named (`new`: it is still
+        the `.new` one) and the buffer file cleared only after the commit; on any failure the store stays cold with the
+        buffer whole, and the failure propagates. Returns {memory_id: (placed, deferred, concepts_placed,
+        files_anchored)} so the triggering save() can report ITS own facet/concept placement accurately."""
         results: dict = {}
         sessions: list = []
         self.projector = projector                  # _place reads it during the replay
         try:
             with conn.transaction():
+                there = self._in_database(conn)
                 pending = []                         # supersession links, written after every buffered row exists
                 for mid, text, session_key, scope, ts, thread, facets, save_concepts, supersedes, files in self._buffer:
+                    if mid in there:
+                        continue
                     ids, placed, deferred, concepts_placed, files_anchored = self._place(
                         conn, mid, text, session_key, scope, ts, thread, facets, save_concepts, files)
                     results[mid] = (placed, deferred, concepts_placed, files_anchored)
@@ -217,19 +276,24 @@ class LiveStore:
                         pending.append((mid, supersedes))
                 for mid, sup in pending:
                     note_memory_supersession(conn, mid, sup)
+            if new:
+                platform_ops.replace_durably(self._new_projector(), Path(settings.m3_projector_path))
+            else:
+                self._new_projector().unlink(missing_ok=True)
+            self._wal_clear()
         except BaseException:
             self.projector = None
             raise
+        self._unsettled = False
         for session_key, thread, node in sessions:
             self._note_session(session_key, thread, node)
         self._buffer = []
         self._early_vectors = {}                    # early search is over; the full search has the memories now
-        cs.save_projector(self.projector, settings.m3_projector_path)
-        self._wal_clear()
         return results
 
     def retry_fit(self, conn) -> bool:
         """A fit deferred by a database failure runs at the next tool call. True when it placed the buffer."""
+        self.settle(conn)
         if self.warm or len(self._buffer) < self.bootstrap_n:
             return False
         self._fit_and_place(conn)
@@ -258,6 +322,7 @@ class LiveStore:
         (by=this save, stale=target) is written — immediately on the warm path, or after the fit-time
         replay for a buffered save (so the buffered target's row exists first) — and the reply gains
         `supersedes`. None/empty -> byte-identical to a save without it."""
+        self.settle(conn)                                      # a fit may have failed earlier in the same drain
         mid = memory_id or self._next_id()
         thread = _normalize_thread(thread)
         if not text or not text.strip():

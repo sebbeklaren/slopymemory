@@ -331,13 +331,15 @@ def stop(store: Store, wait_s: float = 10.0) -> bool:
     try:
         if pid is None:
             if probe(store.port):
-                raise RuntimeError(f"store {store.name}: port {store.port} answers but no owning process found "
-                                   f"(a process of another user?) — see SETUP.md#servers")
+                raise NotOurs(f"store {store.name}: port {store.port} answers but no owning process found "
+                              f"(a process of another user?) — see SETUP.md#servers")
             busy, pid = loading(store)
             while busy and pid is None:              # it may be about to say who it is, or be ending
                 if time.monotonic() - t0 >= wait_s:
+                    said = (platform_ops.lock_state(store.server_lock())[1].split() or ["none"])[0]
                     raise RuntimeError(f"store {store.name}: a server holds {store.server_lock()}, but which process it is "
-                                       f"cannot be told; nothing was signalled — see SETUP.md#servers")
+                                       f"cannot be told (the file names pid {said}, which is not known to be this store's server); "
+                                       f"nothing was signalled — see SETUP.md#servers")
                 time.sleep(0.2)
                 busy, pid = loading(store)
             if not busy:
