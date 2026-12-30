@@ -273,10 +273,10 @@ def _open_plain(path: Path):
     return open(path, "ab")
 
 
-def _note(log: Path, line: str) -> None:
+def note_start(log: Path, line: str) -> None:
     """Add a line to a program's log saying how it was started. Append-only first (`open_append`); when that is
-    refused (CI: WinError 32 on Postgres's own log while postgres held it), as Python's "ab" writes, naming the
-    refusal. Never raises: the start it describes has already happened."""
+    refused (CI: WinError 32 on Postgres's own log), as Python's "ab" writes, naming the refusal. Never raises: a start
+    does not fail for its line. A log the program opens by itself has to get its line before the program starts."""
     log = Path(log)
     text = f"slopymemory: detached start: {line}"
     try:
@@ -411,10 +411,11 @@ def register_task(home: Path, purpose: str) -> None:
 
 
 def _start_through_task(home: Path, purpose: str, args: list[str], *, env: dict, cwd, stdout: Path,
-                        stderr: Path | None, ready_port: int | None, wait_s: float) -> TaskStarted:
+                        stderr: Path | None, ready_port: int | None, wait_s: float,
+                        note_log: Path | None = None) -> TaskStarted:
     """Register the task, run it, and wait for its starter to say the program started. OSError (or a
     SubprocessError) with the reason when any of it fails; a request the starter has not read is taken back first,
-    so a task that starts late starts nothing."""
+    so a task that starts late starts nothing. `note_log`: a log the starter writes the start line to first."""
     p = task_paths(home, purpose)
     sweep_requests(home, purpose)
     pythonw = _pythonw()
@@ -430,7 +431,8 @@ def _start_through_task(home: Path, purpose: str, args: list[str], *, env: dict,
     nonce = secrets.token_hex(8)
     request = {"nonce": nonce, "args": [str(a) for a in args], "env": env, "cwd": None if cwd is None else str(cwd),
                "stdout": str(stdout), "stderr": None if stderr is None else str(stderr), "ready_port": ready_port,
-               "wait_s": wait_s, "result": str(p["result"])}
+               "wait_s": wait_s, "result": str(p["result"]),
+               "note": note_log and [str(note_log), f"through the Scheduled Task {task_name(home, purpose)}"]}
     tmp = p["request"].with_name(p["request"].name + ".tmp")
     try:                                            # written last: it lives from here to the starter's first read
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -487,10 +489,10 @@ def popen_outside_session(home: Path, purpose: str, args: list[str], *, env: dic
         try:
             started = _start_through_task(home, purpose, args, env=env, cwd=cwd, stdout=log, stderr=None,
                                           ready_port=ready_port, wait_s=wait_s)
-            _note(log, f"through the Scheduled Task {name} (pid {started.pid})")
+            note_start(log, f"through the Scheduled Task {name} (pid {started.pid})")
             return started
         except (OSError, subprocess.SubprocessError) as e:
-            _note(log, f"the Scheduled Task {name} could not be used ({e}); started directly instead")
+            note_start(log, f"the Scheduled Task {name} could not be used ({e}); started directly instead")
     with open_append(log) as out:
         return popen_detached(args, popen=popen, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out,
                               stderr=subprocess.STDOUT)
@@ -500,7 +502,9 @@ def run_outside_session(home: Path, purpose: str, args: list[str], *, timeout: f
                         note_log: Path) -> tuple[int, bytes, bytes]:
     """Run a program to its end — `pg_ctl start`, whose postmaster must outlive the session — and return (exit code,
     stdout, stderr). Its output goes to files, never pipes (the postmaster inherits them). Linux: a plain run.
-    Windows: through the Scheduled Task, falling back to a plain run with a line in `note_log` saying why.
+    Windows: through the Scheduled Task, falling back to a plain run. A line in `note_log` says which, and why; it is
+    written before the program starts, since `pg_ctl` opens that log itself (`>>`) and a line written meanwhile was lost
+    (measured in CI).
     subprocess.TimeoutExpired past `timeout`."""
     env = None                                      # Linux: ours, whole
     if IS_WINDOWS:
@@ -513,11 +517,11 @@ def run_outside_session(home: Path, purpose: str, args: list[str], *, timeout: f
         started = None
         try:
             started = _start_through_task(home, purpose, args, env=env, cwd=None,
-                                          stdout=out_file, stderr=err_file, ready_port=None, wait_s=timeout)
-            _note(note_log, f"through the Scheduled Task {name} (pid {started.pid})")
+                                          stdout=out_file, stderr=err_file, ready_port=None, wait_s=timeout,
+                                          note_log=note_log)
         except (OSError, subprocess.SubprocessError) as e:
             _unlink_quietly(out_file, err_file)
-            _note(note_log, f"the Scheduled Task {name} could not be used ({e}); started directly instead")
+            note_start(note_log, f"the Scheduled Task {name} could not be used ({e}); started directly instead")
         if started is not None:
             t0 = time.monotonic()
             while not started.done():

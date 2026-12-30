@@ -665,7 +665,7 @@ def test_short_path_names_the_same_folder_on_windows(tmp_path):
 @pytest.mark.parametrize("holder", ["python ab", "GENERIC_WRITE share read+write", "FILE_APPEND_DATA share read+write"])
 def test_an_append_only_open_beside_another_writer_s_handle(tmp_path, holder):
     """Measures which handle a running program may hold on its log while `open_append` opens it (CI: WinError 32
-    on Postgres's log). Not a gate on its own: `_note` falls back to "ab" when this is refused."""
+    on Postgres's log). Not a gate on its own: `note_start` falls back to "ab" when this is refused."""
     import _winapi
     log = tmp_path / "log"
     log.write_bytes(b"x\n")

@@ -46,6 +46,8 @@ def main(argv: list[str]) -> int:
         return 1
     result = Path(request["result"])
     nonce = request["nonce"]
+    if note := request.get("note"):              # before the program starts: it may open that log itself
+        platform_ops.note_start(Path(note[0]), note[1])
     try:
         with platform_ops.open_append(request["stdout"]) as out:
             err = platform_ops.open_append(request["stderr"]) if request.get("stderr") else None

@@ -169,6 +169,13 @@ jobs:
           names = platform_ops.list_tasks(paths.home())
           lines = {f.name: [l for l in f.read_text(encoding="utf-8", errors="replace").splitlines() if "Scheduled Task" in l]
                    for f in (st.log_file(), paths.embedded_pg_dir() / "log")}
+          # measured, not judged: may another program write to Postgres's log while Postgres runs? (its start line is
+          # written before pg_ctl opens the log, because one written after was lost)
+          for how, opened in (("append-only", platform_ops.open_append), ("plain", platform_ops._open_plain)):
+              try:
+                  opened(paths.embedded_pg_dir() / "log").close(); print(f"Postgres's log, opened {how} while it runs: allowed")
+              except OSError as e:
+                  print(f"Postgres's log, opened {how} while it runs: refused: {e}")
           k = ctypes.WinDLL("kernel32", use_last_error=True)
           u = ctypes.WinDLL("user32")
           k.GetConsoleWindow.restype = ctypes.c_void_p

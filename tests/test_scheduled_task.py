@@ -76,6 +76,8 @@ class FakeSchtasks:
                 request_file = Path(_arguments(self.tasks[name])[-1])
                 request = json.loads(request_file.read_text(encoding="utf-8"))
                 request_file.unlink()
+                if request["note"]:
+                    platform_ops.note_start(Path(request["note"][0]), request["note"][1])
                 Path(request["result"]).write_text(json.dumps({"nonce": request["nonce"], "pid": self.pid,
                                                             "returncode": self.returncode, "done": True}), encoding="utf-8")
             return subprocess.CompletedProcess(args, 0, b"SUCCESS: Attempted to run the scheduled task.\r\n", b"")
@@ -752,7 +754,7 @@ def test_our_empty_folder_goes_with_the_last_task(tmp_path, windows, monkeypatch
 
 
 def test_a_line_with_a_lone_surrogate_never_stops_a_start(tmp_path):
-    platform_ops._note(tmp_path / "s.log", "bad \udce5 name")
+    platform_ops.note_start(tmp_path / "s.log", "bad \udce5 name")
     assert "bad ? name" in (tmp_path / "s.log").read_text(encoding="utf-8")
 
 
@@ -809,3 +811,60 @@ def test_a_home_whose_path_cannot_be_encoded_starts_directly_and_never_raises(tm
     monkeypatch.setattr(platform_ops.subprocess, "run", FakeSchtasks())
     assert _start(tmp_path, tmp_path / "bad \udce5 home").pid == 777
     assert "its definition cannot be written" in (tmp_path / "s.log").read_text(encoding="utf-8")
+
+
+def test_postgres_s_start_line_is_written_before_pg_ctl_opens_the_log(tmp_path, windows, monkeypatch):
+    """CI: written after the start, the line raced pg_ctl's `>> log` and was lost without a word (refused while the log
+    was held, or overwritten by Postgres's first line). The starter writes it before it starts pg_ctl."""
+    note, held = tmp_path / "pg" / "log", []
+
+    class PgCtl:
+        pid = 4242
+
+        def poll(self):
+            return 0
+
+    def start(args, **kw):
+        held.append(note.read_text(encoding="utf-8") if note.exists() else "")       # from here the log is pg_ctl's
+        return PgCtl()
+
+    def opening(path):
+        if held and Path(path) == note:
+            raise PermissionError(13, "The process cannot access the file because it is being used by another process")
+        return open(path, "ab")
+
+    fake = FakeSchtasks()
+
+    def run(args, **kw):
+        if args[1] == "/Run":                                        # the real starter, as the task runs it
+            assert task_start.main([_arguments(fake.tasks[args[3]])[-1]]) == 0
+            return subprocess.CompletedProcess(args, 0, b"", b"")
+        return fake(args, **kw)
+
+    monkeypatch.setattr(platform_ops, "popen_detached", start)
+    monkeypatch.setattr(platform_ops, "open_append", opening)
+    monkeypatch.setattr(platform_ops, "_open_plain", opening)
+    monkeypatch.setattr(platform_ops.subprocess, "run", run)
+    assert platform_ops.run_outside_session(tmp_path / "home", "postgres", ["pg_ctl"], timeout=5, note_log=note)[0] == 0
+    line = f"slopymemory: detached start: through the Scheduled Task {platform_ops.task_name(tmp_path / 'home', 'postgres')}\n"
+    assert held == [line] and note.read_text(encoding="utf-8") == line
+
+
+def test_a_starter_that_cannot_start_pg_ctl_leaves_the_direct_start_as_the_last_word(tmp_path, windows, monkeypatch):
+    note, fake = tmp_path / "log", FakeSchtasks()
+
+    def refuse(args, **kw):
+        raise FileNotFoundError(2, "no such program")
+
+    def run(args, **kw):
+        if not args[0].lower().endswith("schtasks.exe"):
+            return subprocess.CompletedProcess(args, 0)
+        if args[1] == "/Run":
+            task_start.main([_arguments(fake.tasks[args[3]])[-1]])
+            return subprocess.CompletedProcess(args, 0, b"", b"")
+        return fake(args, **kw)
+
+    monkeypatch.setattr(platform_ops, "popen_detached", refuse)
+    monkeypatch.setattr(platform_ops.subprocess, "run", run)
+    platform_ops.run_outside_session(tmp_path / "home", "postgres", ["pg_ctl"], timeout=5, note_log=note)
+    assert "started directly instead" in note.read_text(encoding="utf-8").splitlines()[-1]
