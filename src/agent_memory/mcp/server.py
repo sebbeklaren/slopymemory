@@ -414,6 +414,12 @@ EXIT_STORE_BUSY = 75       # another server holds the store; this one touched no
 LOCK_WAIT_S = 3.0          # a look at the lock holds it for an instant; Windows may free a killed holder's lock late
 
 
+def _say(line: str) -> None:
+    """Print a line that may hold a path: the log may be in a code page without its letters (Windows)."""
+    enc = sys.stdout.encoding or "utf-8"
+    print(line.encode(enc, "backslashreplace").decode(enc), flush=True)
+
+
 def _take_the_store() -> None:
     """Hold the store's lock until this process ends, or end now. Everything a start does to a store (the buffer file,
     held saves, the fit, the schema) is safe for one server at a time only."""
@@ -425,8 +431,7 @@ def _take_the_store() -> None:
             return
         holder = (platform_ops.lock_state(path)[1].split() or ["unknown"])[0]
     except OSError as e:
-        print(f"memory server: the store's lock file {path} cannot be used ({e}); this server ends without touching the "
-              "store", flush=True)
+        _say(f"memory server: the store's lock file {path} cannot be used ({e}); this server ends without touching the store")
         sys.exit(1)
     print(f"memory server: another server of this store is running or starting (pid {holder}); this one ends without "
           "touching the store", flush=True)

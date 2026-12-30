@@ -258,3 +258,41 @@ def test_a_lock_file_that_cannot_be_opened_ends_the_server_with_its_name(world):
     p = world.start()
     assert p.wait(60) == 1
     assert str(world.lock) in p.text() and "another server" not in p.text() and "Traceback" not in p.text()
+
+
+def test_a_lock_file_whose_name_the_log_cannot_hold_still_ends_with_the_message(world):
+    world.state = world.here / "Å\u0142"
+    world.lock = world.state / "server.lock"; world.lock.mkdir(parents=True)
+    world.env.update(AM_M3_BUFFER_PATH=str(world.state / "m3_buffer.jsonl"), PYTHONIOENCODING="ascii")
+    p = world.start()
+    assert p.wait(60) == 1
+    assert "cannot be used" in p.text() and "\\u0142" in p.text() and "Traceback" not in p.text()
+
+
+@pytest.mark.embed
+@pytest.mark.linux_only
+def test_a_start_after_one_whose_launcher_was_killed_uses_the_server_already_loading(tmp_home, free_port, fake_pg_dump):
+    """A session closed one second into the load, and another opened: the real server, no database."""
+    from slopymemory import server as launcher
+    from slopymemory.store import Store
+    st = Store(name="s", dialect="coding", port=free_port, database="s", postgres="system",
+               env={"DATABASE_URL": "postgresql://127.0.0.1:1/nothing"}); st.save()
+    code = ("import sys; from slopymemory import server; from slopymemory.store import Store; "
+            "server.server_command = lambda st: [sys.executable, '-m', server.SERVER_MODULE]; "      # no venv in this home
+            "server.ensure_up(Store.load('s'))")
+    first = subprocess.Popen([sys.executable, "-c", code])
+    try:
+        for _ in range(400):
+            if platform_ops.lock_state(st.server_lock())[0]: break
+            time.sleep(0.05)
+        time.sleep(1); assert not probe(st.port)
+        first.kill(); first.wait(10)
+        loading, pid = launcher.loading(st)
+        assert loading and pid
+        launcher.ensure_up(st)
+        assert launcher.pid_on_port(st.port) == pid
+        assert [p for p in platform_ops.pids_like(launcher.SERVER_MODULE) if launcher._ours_by_port_env(p, st)] == [pid]
+    finally:
+        first.kill(); first.wait(10)
+        if probe(st.port):
+            launcher.stop(st)

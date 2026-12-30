@@ -889,3 +889,24 @@ def test_an_append_only_open_beside_another_writer_s_handle(tmp_path, holder):
 def _windows_flag_names(monkeypatch):
     """The Windows branches run here with IS_WINDOWS patched: Linux's subprocess lacks the flag they name."""
     monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+
+
+def test_processes_are_found_by_a_part_of_their_command_line_but_not_the_asker():
+    p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "a needle in the line"])
+    try:
+        for _ in range(100):
+            if found := platform_ops.pids_like("needle in the"): break
+            time.sleep(0.05)
+        assert p.pid in found and os.getpid() not in platform_ops.pids_like("")
+        assert platform_ops.pids_like("no process has this " + "text") == []
+    finally:
+        p.kill(); p.wait(10)
+
+
+def test_a_process_list_that_cannot_be_read_is_none(monkeypatch):
+    if platform_ops.IS_WINDOWS:
+        import psutil
+        monkeypatch.setattr(psutil, "process_iter", lambda *a: (_ for _ in ()).throw(psutil.AccessDenied()))
+    else:
+        monkeypatch.setattr(platform_ops, "_proc_argvs", lambda: (_ for _ in ()).throw(PermissionError("/proc")))
+    assert platform_ops.pids_like("x") is None

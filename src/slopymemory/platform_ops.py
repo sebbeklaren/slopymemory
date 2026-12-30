@@ -1063,6 +1063,20 @@ def launcher_pids(exclude: set[int]) -> list[int]:
     return found
 
 
+def pids_like(needle: str) -> list[int] | None:
+    """Pids of the processes whose command line contains `needle`, ours left out; None when the process list cannot be
+    read. Another user's process may be missing. On Windows a venv's python.exe and the one it starts are two."""
+    try:
+        if IS_WINDOWS:
+            import psutil
+            running = [(p.info["pid"], p.info["cmdline"] or []) for p in psutil.process_iter(["pid", "cmdline"])]
+        else:
+            running = list(_proc_argvs())
+    except Exception:                               # OSError, psutil's own errors: a list that is not there
+        return None
+    return [pid for pid, argv in running if pid != os.getpid() and needle in " ".join(argv)]
+
+
 def _proc_argvs():
     for d in Path("/proc").iterdir():
         if not d.name.isdigit():
