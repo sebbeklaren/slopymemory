@@ -1,8 +1,11 @@
 """The launcher fingerprints the files an agent names, inside the project only; the hash leaves, the bytes never do."""
 import hashlib
+import os
 from types import SimpleNamespace as T
 
 import pytest
+
+from portable import WINDOWS
 
 from slopymemory import anchors
 
@@ -185,3 +188,24 @@ def test_mark_leaves_the_paths_past_the_bound_unmarked(tmp_path):
 def test_mark_returns_a_malformed_or_not_ok_answer_unchanged(tmp_path, payload):
     (tmp_path / "a.py").write_bytes(b"x\n")
     assert anchors.mark(payload, tmp_path) == payload
+
+
+def test_mark_says_missing_for_a_folder_and_for_a_path_with_a_nul(tmp_path):
+    (tmp_path / "dir").mkdir()
+    got = anchors.mark(_answer(_ref("dir"), _ref("a\x00b")), tmp_path)
+    assert got["results"][0]["files"] == [_ref("dir", missing=True), _ref("a\x00b", missing=True)]
+
+
+@pytest.mark.skipif(WINDOWS, reason="Windows has no FIFOs")
+def test_mark_says_missing_for_a_fifo_without_opening_it(tmp_path):
+    os.mkfifo(tmp_path / "pipe")
+    assert anchors.mark(_answer(_ref("pipe")), tmp_path)["results"][0]["files"] == [_ref("pipe", missing=True)]
+
+
+@pytest.mark.skipif(WINDOWS or getattr(os, "geteuid", lambda: 1)() == 0, reason="needs POSIX permissions that bind this user")
+def test_mark_says_missing_for_a_file_it_may_not_read(tmp_path):
+    p = tmp_path / "locked"; p.write_bytes(b"x\n"); p.chmod(0)
+    try:
+        assert anchors.mark(_answer(_ref("locked")), tmp_path)["results"][0]["files"] == [_ref("locked", missing=True)]
+    finally:
+        p.chmod(0o600)

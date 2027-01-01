@@ -5,12 +5,13 @@ restart each running store with `slopymem stop <name>` and `slopymem start <name
 
 ## 0.7.3
 
-No restart of your stores is needed; new sessions get the change.
+No restart of your stores is needed: the check is made by new sessions. One tool description is reworded at a store's
+next start; nothing else needs a restart.
 
 - A memory that points at a file now says on every retrieve whether that file is unchanged, changed (`stale`) or gone
-  (`missing`), in the folder the session runs in. Before, this was said only for files the retrieve named, so a memory
-  about a changed or deleted file could look current. Files over 32 MiB, and anchors past the first 64 files of one
-  answer, are not checked.
+  (`missing`, also when it cannot be read), in the folder the session runs in. Before, this was said only for files the
+  retrieve named, so a memory about a changed or deleted file could look current. Files over 32 MiB, anchors past the
+  first 64 files of one answer, and an answer whose check takes longer than 2 seconds are not checked.
 
 ## 0.7.2
 

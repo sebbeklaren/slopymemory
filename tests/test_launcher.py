@@ -813,6 +813,63 @@ async def test_the_files_are_hashed_off_the_event_loop(tmp_home, tmp_path, monke
     assert seen and seen[0] is not threading.main_thread()
 
 
+async def test_a_check_that_does_not_end_is_given_up_and_no_second_one_is_started(tmp_home, tmp_path, monkeypatch):
+    """A file on a mount that stopped answering: the retrieve still answers, as the server did."""
+    import threading, time
+    from slopymemory import anchors, launcher as L
+    monkeypatch.setattr(L, "MARK_WAIT_S", 0.5, raising=False)
+    (tmp_path / "a.py").write_bytes(b"one\n")
+    release, threads, real = threading.Event(), [], anchors.sha256_of
+
+    def blocked(root, rel):
+        threads.append(threading.current_thread())
+        release.wait(8)
+        return real(root, rel)
+    monkeypatch.setattr(anchors, "sha256_of", blocked)
+    unmarked = _as_the_server_sends(_anchored_answer(_STALE_REF))
+    call = _answered_with(monkeypatch, tmp_path, unmarked)
+    try:
+        started = time.monotonic()
+        res = await call()
+        assert time.monotonic() - started < 3 and res.content[0].text == unmarked and not res.is_error
+        assert threads[0].daemon, "a stuck check must not hold up the launcher's exit"
+        started = time.monotonic()
+        res = await call()
+        assert time.monotonic() - started < 0.4 and res.content[0].text == unmarked
+        assert len(threads) == 1, "a second check was started beside the stuck one"
+    finally:
+        release.set()
+    await asyncio.to_thread(threads[0].join, 5)
+    assert '"stale": true' in (await call()).content[0].text
+
+
+async def test_retrieves_at_the_same_time_are_all_checked(tmp_home, tmp_path, monkeypatch):
+    import time
+    from slopymemory import anchors
+    (tmp_path / "a.py").write_bytes(b"one\n")
+    real = anchors.sha256_of
+    monkeypatch.setattr(anchors, "sha256_of", lambda root, rel: time.sleep(0.05) or real(root, rel))
+    call = _answered_with(monkeypatch, tmp_path, _as_the_server_sends(_anchored_answer(_STALE_REF)))
+    assert all('"stale": true' in r.content[0].text for r in await asyncio.gather(call(), call(), call()))
+
+
+@pytest.mark.parametrize("bound, value", [("MAX_BYTES", 4), ("MAX_PATHS", 1)])
+async def test_an_anchor_past_a_bound_goes_out_unmarked(tmp_home, tmp_path, monkeypatch, bound, value):
+    from slopymemory import anchors
+    monkeypatch.setattr(anchors, bound, value)
+    (tmp_path / "small").write_bytes(b"1234"); (tmp_path / "big").write_bytes(b"12345")
+    refs = [{"path": "small", "sha256": "f" * 64}, {"path": "big", "sha256": "f" * 64}]
+    res = await _answered_with(monkeypatch, tmp_path, _as_the_server_sends(_anchored_answer(*refs)))()
+    assert not res.is_error
+    assert json.loads(res.content[0].text)["results"][0]["files"] == [{**refs[0], "stale": True}, refs[1]]
+
+
+async def test_an_answer_that_is_not_json_says_nothing_on_stderr(tmp_home, tmp_path, monkeypatch, capsys):
+    call = _answered_with(monkeypatch, tmp_path, "Error: not JSON")
+    assert (await call()).content[0].text == "Error: not JSON"
+    assert "not checked" not in capsys.readouterr().err
+
+
 _STALE_REF = {"path": "a.py", "sha256": "f" * 64}
 
 

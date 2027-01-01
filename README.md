@@ -165,9 +165,10 @@ A memory can name the files it is about. Pass `files` when saving and the store 
 (sha256) of the file as it was; pass `files` when retrieving and the memories about those files come first.
 
 Every retrieve checks the files its results point at, whether or not they were named: each anchor is marked `stale`
-if the file has changed since and `missing` if it is gone. The check looks in the project folder the session runs
-in. Files over 32 MiB, and anchors past the first 64 files of one answer, are not checked and carry no mark. The
-fingerprints are made on your machine by the launcher; the store never reads your files and keeps no copy of them.
+if the file has changed since and `missing` if it is gone or cannot be read. The check looks in the project folder
+the session runs in. Files over 32 MiB, anchors past the first 64 files of one answer, and an answer whose check
+takes longer than 2 seconds are not checked and carry no mark. The fingerprints are made on your machine by the
+launcher; the store never reads your files and keeps no copy of them.
 
 ## Size
 
