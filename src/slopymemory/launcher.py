@@ -6,6 +6,8 @@ A store server restarted or crashed under an open session is reconnected on the 
 harness keeps this process alive across that, so this process has to do it."""
 from __future__ import annotations
 import asyncio
+import concurrent.futures
+import json
 import os
 import shlex
 import sys
@@ -15,6 +17,7 @@ from collections.abc import Awaitable, Callable
 from typing import TypeVar
 import anyio
 import mcp.types as types
+import pydantic_core
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.server.lowlevel import NotificationOptions, Server
@@ -67,6 +70,8 @@ class _FakePg:  # tests only (SLOPYMEM_FAKE_PG=1|cannot|broken): no database is 
 
 
 T = TypeVar("T")
+
+MARK_WAIT_S = 2.0       # a retrieve waits at most this long for its anchored files to be checked
 
 
 class SessionLost(Exception):
@@ -152,6 +157,8 @@ class Launcher:
         self._noticed = False                  # the update notice rides on this session's first tool reply only
         self._update_spawned = False           # the automatic run was started at this launcher's start
         self._takes_files: tuple[object, bool] | None = None   # (upstream session, whether its tools accept files)
+        self._checking = asyncio.Lock()        # one check of anchored files at a time
+        self._check: concurrent.futures.Future | None = None   # the last check; not done = still stuck past its time
         # At the listen-era protocol (the one Claude Code negotiates) a tools/list_changed reaches a client only over a
         # subscriptions/listen stream it opened, and listChanged is advertised only when that is served: without
         # this handler the tools memory_init brings never appear until the harness restarts.
@@ -383,6 +390,8 @@ class Launcher:
                 result = await self._forward(lambda u: self._call_anchored(u, name, arguments))
             else:
                 result = await self._forward(lambda u: u.call_tool(name, arguments))
+            if name == "memory_retrieve" and not result.is_error:
+                result = await self._mark(result)
         except Exception as e:
             return types.CallToolResult(content=[types.TextContent(type="text", text=_text(e))], isError=True)
         if not self._noticed:
@@ -401,6 +410,54 @@ class Launcher:
             root = Registry.load().root_of(self.cwd) or self.cwd
             return anchors.fill(name, arguments, root)
         return await asyncio.to_thread(fill)
+
+    async def _mark(self, result: types.CallToolResult) -> types.CallToolResult:
+        """The retrieve's answer with every anchor checked against this project's files (`anchors.mark`). The server's
+        answer goes out untouched when there is nothing to add, when its structuredContent is not the same answer as
+        its text, on any failure, and when the check takes longer than MARK_WAIT_S: a check never turns a retrieve
+        into an error or holds it. It runs in a daemon thread of its own — a read on a mount that stopped answering
+        never returns, and must neither fill the shared pool nor hold up the exit. While one is stuck, no other is
+        started."""
+        def mark() -> types.CallToolResult:
+            block = result.content[0]
+            try:
+                payload = json.loads(block.text)
+            except ValueError:                     # not a retrieve answer: nothing to check, nothing to say
+                return result
+            if result.structured_content not in (None, payload):
+                return result
+            marked = anchors.mark(payload, Registry.load().root_of(self.cwd) or self.cwd,
+                                  max_bytes=anchors.MAX_BYTES, max_paths=anchors.MAX_PATHS)
+            if marked == payload:
+                return result
+            text = pydantic_core.to_json(marked, indent=2).decode()          # as the server writes it
+            return result.model_copy(update={
+                "content": [block.model_copy(update={"text": text}), *result.content[1:]],
+                "structured_content": None if result.structured_content is None else marked})
+
+        def run(done: concurrent.futures.Future) -> None:
+            try:
+                done.set_result(mark())
+            except BaseException as e:
+                done.set_exception(e)
+
+        async with self._checking:
+            if self._check is not None and not self._check.done():
+                print("slopymem-mcp: anchored files not checked: an earlier check has not ended", file=sys.stderr)
+                return result
+            self._check = done = concurrent.futures.Future()
+            done.set_running_or_notify_cancel()    # giving up the wait must not cancel what the thread will set
+            try:
+                threading.Thread(target=run, args=(done,), daemon=True).start()
+                return await asyncio.wait_for(asyncio.wrap_future(done), MARK_WAIT_S)
+            except TimeoutError:
+                print(f"slopymem-mcp: anchored files not checked: no answer from the disk in {MARK_WAIT_S:g}s",
+                      file=sys.stderr)
+            except Exception as e:
+                if not done.done():                # the thread never started: nothing is stuck
+                    done.set_exception(e)
+                print(f"slopymem-mcp: anchored files not checked: {_text(e)}", file=sys.stderr)
+            return result
 
     async def _call_anchored(self, session: ClientSession, name: str, arguments: dict):
         """A call carrying `files`, made only on a session whose server takes them — checked on the session the call
