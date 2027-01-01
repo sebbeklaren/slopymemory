@@ -423,8 +423,7 @@ def test_a_start_after_one_whose_launcher_was_killed_uses_the_server_already_loa
         assert [p for p in platform_ops.pids_like(launcher.SERVER_MODULE) if launcher._is_this_stores(p, st)] == [pid]
     finally:
         first.kill(); first.wait(10)
-        if probe(st.port):
-            launcher.stop(st)
+        launcher.stop(st)                          # also one that is still loading and does not answer yet
 
 
 @pytest.mark.pg

@@ -63,7 +63,10 @@ def st(tmp_home, free_port, fake_pg_dump, monkeypatch):
     yield s
     for p in s.others:                             # our own children only
         p.kill(); p.wait(10); p.stdout.close()
-    if server.probe(s.port):                       # one the launcher started
+    for p in s.starts:                             # also one that does not answer yet
+        if isinstance(p, subprocess.Popen):
+            p.kill(); p.wait(10)
+    if server.probe(s.port):                       # Windows: the launcher started it as a task
         server.stop(s)
 
 

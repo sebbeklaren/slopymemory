@@ -29,7 +29,8 @@ Restart your stores: `slopymem stop <name>` then `slopymem start <name>` (an aut
   saves stay in `held/` until they are on disk elsewhere; none is moved to `held-failed/`. The reply says that it is a file,
   not the database.
 - Fixed: a new store's first saves are kept when writing their file fails or is cut off, for example by a full disk. Before,
-  such a save could be lost without a message at the next restart, or every later start of the store failed.
+  such a save could be lost without a message at the next restart, or every later start of the store failed. Where 0.7.1 or
+  older wrote two saves on one line of that file, every whole one is read; a cut-off one is named in the log with its memory id.
 - Known limit: `slopymem update` run from 0.7.1 or older still uses that version's own `stop`, which waits for the port only. In
   that one update the new server can start while the old one is finishing a call.
 - Going back to 0.7.1 or older: first start each store once on this version and stop it with `slopymem stop`, see SETUP.md.

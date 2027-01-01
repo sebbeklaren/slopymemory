@@ -3,6 +3,7 @@
 projector, the bootstrap buffer, and the in-memory {session_key: [semantic_node_id]} co-occurrence
 map. save()/retrieve() orchestrate the warming-vs-warm logic; all placement/retrieval/edge logic
 lives in the stateless spaces primitives (save_memory, retrieve_memories, coordinate_sources)."""
+import contextlib
 import json
 import logging
 import os
@@ -61,6 +62,17 @@ def _normalize_thread(thread) -> str | None:
 
 class StoreMismatch(RuntimeError):
     """The store's files and the database it was given do not belong together; nothing was changed. One line."""
+
+
+def _records_in(line: bytes) -> list[tuple[bytes, dict | None]]:
+    """A line of the buffer file, cut at every place where a record begins, each piece with its record; None: not a whole
+    one. Inside a text every quote is escaped, so these bytes can only be where a record begins."""
+    def record(piece):
+        try:
+            return json.loads(piece)
+        except ValueError:
+            return None
+    return [(p, record(p)) for p in re.split(rb'(?=\{"memory_id": ")', line) if p.strip()]
 
 
 class LiveStore:
@@ -157,18 +169,21 @@ class LiveStore:
         path = Path(settings.m3_buffer_path)
         os.makedirs(path.parent, exist_ok=True)
         self._wal_cut_back(path)                     # raises while it cannot: nothing is written behind a cut-off line
-        size = path.stat().st_size if path.exists() else 0
         line = json.dumps({"memory_id": mid, "text": text, "session_key": session_key,
                            "scope": scope, "now": now.isoformat(), "thread": thread,
                            "facets": facets, "save_concepts": save_concepts,
                            "supersedes": supersedes, "files": files},
                           ensure_ascii=False) + "\n"
+        size = None
         try:
             with open(path, "ab") as f:
+                size = f.seek(0, os.SEEK_END)        # of the file that is open: to ask for it by name can go wrong
                 f.write(line.encode("utf-8"))
                 f.flush()
                 os.fsync(f.fileno())
         except BaseException:
+            if size is None:                         # not opened: nothing was written
+                raise
             self._wal_size = size
             try:
                 self._wal_cut_back(path)
@@ -180,46 +195,46 @@ class LiveStore:
     def _wal_cut_back(self, path: Path) -> None:
         """Take a failed write back out of the buffer file."""
         if self._wal_size is not None:
-            if path.exists():
+            with contextlib.suppress(FileNotFoundError):
                 os.truncate(path, self._wal_size)
             self._wal_size = None
 
     def _wal_read(self, wal: Path) -> list[dict]:
-        """The records of the buffer file. A save is confirmed, and its file in held/ deleted, only once its whole line with
-        the line end is on disk. So a line cut off in the writing was never confirmed: it is left out and said. It is the
-        last one, or (0.7.1 and older) the next save stands behind it on the same line, and that one is read. Any other line
-        that is not a record raises. The file is made to end with a whole line."""
+        """The records of the buffer file. This version confirms a save, and deletes its file in held/, only once its whole
+        line with the line end is on disk; 0.7.1 and older wrote on behind whatever the last line was. So a line is one record,
+        or several that such a version joined, whole ones and cut-off ones: every whole one is read, and each cut-off one is
+        left out and said. A line with its line end that does not end in a whole record is neither: it raises, and the file
+        stays as it is. The file is made to end with a whole line."""
         data = wal.read_bytes()
         *lines, last = data.split(b"\n")              # not splitlines: a text may hold U+2028 or U+0085
-        records, cut = [], []
-        for line in filter(bytes.strip, lines):
-            try:
-                records.append(json.loads(line))
-            except ValueError:
-                # Inside a text every quote is escaped, so this can only be where a record begins
-                for start in (m.start() for m in re.finditer(rb'\{"memory_id": "', line) if m.start()):
-                    try:
-                        records.append(json.loads(line[start:]))
-                    except ValueError:
-                        continue
-                    cut.append(line[:start])
-                    break
-                else:
-                    raise
-        if last.strip():
-            try:
-                records.append(json.loads(last))
-                with open(wal, "ab") as f:
-                    f.write(b"\n"); f.flush(); os.fsync(f.fileno())
-            except ValueError:
-                cut.append(last)
-                os.truncate(wal, len(data) - len(last))
-        for piece in cut:
+        found = []
+        for n, line in enumerate(lines, 1):
+            if line.strip():
+                found += (pieces := _records_in(line))
+                if pieces[-1][1] is None:
+                    raise ValueError(f"{wal}: line {n} does not end in a whole record; nothing was changed")
+        pieces = _records_in(last) if last.strip() else []
+        found += pieces
+        tail = 0                                      # the bytes behind the last whole record
+        while pieces and pieces[-1][1] is None:
+            tail += len(pieces[-1][0]); pieces = pieces[:-1]
+        if tail:
+            os.truncate(wal, len(data) - tail)
+        if pieces:
+            with open(wal, "ab") as f:
+                f.write(b"\n"); f.flush(); os.fsync(f.fileno())
+        for piece in (p for p, record in found if record is None):
+            said = f"{wal}: a line cut off while it was written is left out; its save was not confirmed by this version. "
             mid = re.match(rb'\{"memory_id": "([\w-]+)"', piece)
-            where = ("whether it waits in held/ cannot be told" if mid is None else
-                     "it is still in held/" if any((wal.parent / "held").glob(f"*-{mid[1].decode()}.json")) else "it is not in held/")
-            self.say(f"{wal}: a line cut off while it was written is left out; its save was never confirmed from here, {where}")
-        return records
+            if mid is None:
+                said += "Its memory id cannot be read, so whether it waits in held/ cannot be told"
+            elif any((wal.parent / "held").glob(f"*-{mid[1].decode()}.json")):
+                said += f"Memory id {mid[1].decode()}: it is still in held/"
+            else:
+                said += (f"Memory id {mid[1].decode()}: it is not in held/; if its call was answered, its text is in "
+                         f"{settings.mcp_invocation_log}")
+            self.say(said)
+        return [record for _, record in found if record is not None]
 
     def _wal_clear(self) -> None:
         Path(settings.m3_buffer_path).unlink(missing_ok=True)

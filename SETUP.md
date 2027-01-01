@@ -186,6 +186,9 @@ delete the file while a server runs: a second one could then start beside it.
 - **"the saves buffered before the first fit: …"** in the log: a new store keeps its first saves in a file until there are enough
   to compute their positions. At each start the server compares that file with the database, and finishes what an earlier
   server was ended in the middle of. The line says what it found and did. Nothing to do.
+- **"a line cut off while it was written is left out"** in the log: one of those first saves was not written whole. When the line
+  says that it is still in `held/`, nothing is lost. Otherwise search for the memory id it names in the store's call log
+  (`mcp_invocations.jsonl` in the store's folder): it has the text of every save that was answered. Save that text again.
 - **"this looks like another database"** (the log, `slopymem list`, the doctor, or a tool's reply): the store's files show that it has
   been in use, but its database holds no memory, so the server changed nothing and does not serve the store. Check which
   database the store uses (`database`, or `DATABASE_URL` under `[env]`, in `store.toml`) and whether it was emptied or is
