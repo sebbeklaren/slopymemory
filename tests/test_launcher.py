@@ -1,5 +1,6 @@
-import asyncio, os, shlex, sys
+import asyncio, hashlib, json, os, shlex, sys
 from pathlib import Path
+import pydantic_core
 import pytest
 import mcp.types as types
 from mcp import ClientSession, StdioServerParameters
@@ -693,6 +694,141 @@ async def test_a_store_restarted_onto_new_code_takes_files_without_another_resta
         assert json.loads(res.content[0].text)["files"][0]["path"] == "a.py"
     finally:
         server.stop(store)
+
+
+# ---- every anchor of a retrieve answer is checked against the session's own project ----
+
+def _anchored_answer(*files) -> dict:
+    return {"status": "ok", "results": [{"memory_id": "m1", "score": 0.9, "text": "über", "files": list(files)}]}
+
+
+def _as_the_server_sends(answer: dict) -> str:
+    return pydantic_core.to_json(answer, indent=2).decode()
+
+
+@pytest.mark.parametrize("structured", ["", "1"])
+async def test_an_ordinary_retrieve_says_whether_each_anchored_file_is_unchanged_changed_or_gone(
+        tmp_home, tmp_path, free_port, structured):
+    repo, store = _linked_store(tmp_path, free_port)
+    (repo / "src").mkdir(); a = repo / "src" / "a.py"; a.write_bytes(b"one\n")
+    ref = {"path": "src/a.py", "sha256": hashlib.sha256(b"one\n").hexdigest()}
+    canned = tmp_path / "answer.json"; canned.write_text(json.dumps(_anchored_answer(ref)), encoding="utf-8")
+    seen = []
+    try:
+        async with stdio_client(launcher_params(repo / "src", tmp_home, FAKE_MCP_ANSWER=str(canned),
+                                                FAKE_MCP_STRUCTURED=structured)) as (rd, wr):
+            async with ClientSession(rd, wr) as s:
+                await s.initialize()
+                for change in (lambda: a.write_bytes(b"two\n"), lambda: a.write_bytes(b"one\n"), a.unlink):
+                    change()
+                    res = await s.call_tool("memory_retrieve", {"query": "q"})
+                    assert not res.is_error, res.content[0].text
+                    seen.append(res)
+        marks = [{"stale": True}, {"stale": False}, {"missing": True}]
+        for res, mark in zip(seen, marks, strict=True):
+            assert res.content[0].text == _as_the_server_sends(_anchored_answer({**ref, **mark}))
+            assert res.structured_content == (json.loads(res.content[0].text) if structured else None)
+    finally:
+        server.stop(store)
+
+
+async def test_a_retrieve_naming_the_path_gets_the_servers_answer_byte_for_byte(tmp_home, tmp_path, free_port):
+    """The server marked the anchor from what the caller sent: the launcher's own look never contradicts it."""
+    repo, store = _linked_store(tmp_path, free_port)
+    (repo / "a.py").write_bytes(b"one\n")
+    answer = _anchored_answer({"path": "a.py", "sha256": hashlib.sha256(b"one\n").hexdigest(), "stale": True})
+    canned = tmp_path / "answer.json"; canned.write_text(json.dumps(answer), encoding="utf-8")
+    try:
+        async with stdio_client(launcher_params(repo, tmp_home, FAKE_MCP_ANSWER=str(canned))) as (rd, wr):
+            async with ClientSession(rd, wr) as s:
+                await s.initialize()
+                res = await s.call_tool("memory_retrieve", {"query": "q", "files": [{"path": "a.py"}]})
+        assert not res.is_error and res.content[0].text == _as_the_server_sends(answer), res.content[0].text
+    finally:
+        server.stop(store)
+
+
+async def test_two_folders_linked_to_one_store_each_mark_against_their_own(tmp_home, tmp_path, free_port):
+    repo, store = _linked_store(tmp_path, free_port)
+    other = tmp_path / "other"; other.mkdir()
+    r = Registry.load(); r.link(other, "repo"); r.save()
+    (repo / "a.py").write_bytes(b"one\n"); (other / "a.py").write_bytes(b"two\n")
+    ref = {"path": "a.py", "sha256": hashlib.sha256(b"one\n").hexdigest()}
+    canned = tmp_path / "answer.json"; canned.write_text(json.dumps(_anchored_answer(ref)), encoding="utf-8")
+    stale = []
+    try:
+        for folder in (repo, other):
+            async with stdio_client(launcher_params(folder, tmp_home, FAKE_MCP_ANSWER=str(canned))) as (rd, wr):
+                async with ClientSession(rd, wr) as s:
+                    await s.initialize()
+                    res = await s.call_tool("memory_retrieve", {"query": "q"})
+                    stale.append(json.loads(res.content[0].text)["results"][0]["files"][0]["stale"])
+        assert stale == [False, True]
+    finally:
+        server.stop(store)
+
+
+def _answered_with(monkeypatch, cwd: Path, text: str, structured=None, is_error=False):
+    """A launcher whose store server answers every call with this; no server runs."""
+    from slopymemory import launcher as L
+    launcher = L.Launcher()
+    launcher.cwd, launcher._noticed = cwd, True
+    result = types.CallToolResult(content=[types.TextContent(type="text", text=text)],
+                                  structured_content=structured, is_error=is_error)
+
+    async def session():
+        return object()
+
+    async def forward(fn):
+        return result
+    monkeypatch.setattr(launcher, "_session", session)
+    monkeypatch.setattr(launcher, "_forward", forward)
+    return lambda: launcher._on_call_tool(None, types.CallToolRequestParams(name="memory_retrieve",
+                                                                            arguments={"query": "q"}))
+
+
+async def test_a_failure_while_checking_leaves_the_servers_answer_untouched(tmp_home, tmp_path, monkeypatch):
+    from slopymemory import anchors
+    (tmp_path / "a.py").write_bytes(b"one\n")
+    answer = _anchored_answer({"path": "a.py", "sha256": "f" * 64})
+    call = _answered_with(monkeypatch, tmp_path, _as_the_server_sends(answer), answer)
+    assert '"stale": true' in (await call()).content[0].text                    # it does check, without the fault
+
+    call = _answered_with(monkeypatch, tmp_path, _as_the_server_sends(answer), answer)
+
+    def boom(root, rel):
+        raise MemoryError("injected")
+    monkeypatch.setattr(anchors, "sha256_of", boom)
+    res = await call()
+    assert not res.is_error and res.content[0].text == _as_the_server_sends(answer)
+    assert res.structured_content == answer
+
+
+async def test_the_files_are_hashed_off_the_event_loop(tmp_home, tmp_path, monkeypatch):
+    import threading
+    from slopymemory import anchors
+    seen = []
+    monkeypatch.setattr(anchors, "sha256_of", lambda root, rel: seen.append(threading.current_thread()))
+    await _answered_with(monkeypatch, tmp_path, _as_the_server_sends(_anchored_answer(_STALE_REF)))()
+    assert seen and seen[0] is not threading.main_thread()
+
+
+_STALE_REF = {"path": "a.py", "sha256": "f" * 64}
+
+
+@pytest.mark.parametrize("text, structured, is_error", [
+    (_as_the_server_sends(_anchored_answer()), None, False),
+    (_as_the_server_sends({"status": "ok", "results": []}), None, False),
+    (_as_the_server_sends({**_anchored_answer(_STALE_REF), "status": "unavailable"}), None, False),
+    (_as_the_server_sends(_anchored_answer(_STALE_REF)), None, True),
+    ("Error: not JSON", None, False),
+    ("[1, 2]", None, False),
+    (_as_the_server_sends(_anchored_answer(_STALE_REF)), {"result": _anchored_answer(_STALE_REF)}, False),
+], ids=["no-anchors", "empty", "unavailable", "error", "not-json", "not-an-object", "structured-differs"])
+async def test_an_answer_with_nothing_to_check_goes_out_unchanged(tmp_home, tmp_path, monkeypatch, text, structured,
+                                                                  is_error):
+    res = await _answered_with(monkeypatch, tmp_path, text, structured, is_error)()
+    assert res.content[0].text == text and res.structured_content == structured and res.is_error is is_error
 
 
 # ---- --project: the harness names the folder the store is for, apart from the folder it starts the launcher in ----

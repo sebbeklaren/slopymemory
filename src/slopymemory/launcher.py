@@ -6,6 +6,7 @@ A store server restarted or crashed under an open session is reconnected on the 
 harness keeps this process alive across that, so this process has to do it."""
 from __future__ import annotations
 import asyncio
+import json
 import os
 import shlex
 import sys
@@ -15,6 +16,7 @@ from collections.abc import Awaitable, Callable
 from typing import TypeVar
 import anyio
 import mcp.types as types
+import pydantic_core
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.server.lowlevel import NotificationOptions, Server
@@ -383,6 +385,8 @@ class Launcher:
                 result = await self._forward(lambda u: self._call_anchored(u, name, arguments))
             else:
                 result = await self._forward(lambda u: u.call_tool(name, arguments))
+            if name == "memory_retrieve" and not result.is_error:
+                result = await self._mark(result)
         except Exception as e:
             return types.CallToolResult(content=[types.TextContent(type="text", text=_text(e))], isError=True)
         if not self._noticed:
@@ -401,6 +405,28 @@ class Launcher:
             root = Registry.load().root_of(self.cwd) or self.cwd
             return anchors.fill(name, arguments, root)
         return await asyncio.to_thread(fill)
+
+    async def _mark(self, result: types.CallToolResult) -> types.CallToolResult:
+        """The retrieve's answer with every anchor checked against this project's files (`anchors.mark`), off the
+        event loop. The server's answer goes out untouched when there is nothing to add, when its structuredContent
+        is not the same answer as its text, and on any failure: a check never turns a retrieve into an error."""
+        def mark() -> types.CallToolResult:
+            block = result.content[0]
+            payload = json.loads(block.text)
+            if result.structured_content not in (None, payload):
+                return result
+            marked = anchors.mark(payload, Registry.load().root_of(self.cwd) or self.cwd)
+            if marked == payload:
+                return result
+            text = pydantic_core.to_json(marked, indent=2).decode()          # as the server writes it
+            return result.model_copy(update={
+                "content": [block.model_copy(update={"text": text}), *result.content[1:]],
+                "structured_content": None if result.structured_content is None else marked})
+        try:
+            return await asyncio.to_thread(mark)
+        except Exception as e:
+            print(f"slopymem-mcp: anchored files not checked: {_text(e)}", file=sys.stderr)
+            return result
 
     async def _call_anchored(self, session: ClientSession, name: str, arguments: dict):
         """A call carrying `files`, made only on a session whose server takes them — checked on the session the call

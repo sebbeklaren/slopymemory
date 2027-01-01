@@ -102,3 +102,86 @@ def test_the_unreadable_message_names_the_file_not_the_project_root(tmp_path):
     with pytest.raises(anchors.Unreadable) as e:
         anchors.fill("memory_save", {"files": [{"path": "nope.py"}]}, tmp_path)
     assert "nope.py" in str(e.value) and str(tmp_path) not in str(e.value)
+
+
+# ---- mark: every anchor of a retrieve answer says whether its file is unchanged, changed or gone ----
+
+def _answer(*files, **extra):
+    return {"status": "ok", "results": [{"memory_id": "m1", "score": 0.9, "text": "t", "files": list(files), **extra}]}
+
+
+def _ref(path, data: bytes = b"x\n", **extra):
+    return {"path": path, "sha256": _h(data), **extra}
+
+
+def test_mark_says_unchanged_changed_or_gone(tmp_path):
+    (tmp_path / "same.py").write_bytes(b"x\n"); (tmp_path / "new.py").write_bytes(b"y\n")
+    payload = _answer(_ref("same.py"), _ref("new.py", line=3), _ref("gone.py"))
+    got = anchors.mark(payload, tmp_path)
+    assert got["results"][0]["files"] == [_ref("same.py", stale=False), _ref("new.py", line=3, stale=True),
+                                          _ref("gone.py", missing=True)]
+    assert payload == _answer(_ref("same.py"), _ref("new.py", line=3), _ref("gone.py")), "the caller's dict is not changed"
+
+
+def test_mark_counts_a_symlink_out_of_the_project_as_gone(tmp_path):
+    root = tmp_path / "proj"; root.mkdir()
+    (tmp_path / "outside.py").write_bytes(b"x\n")
+    (root / "link.py").symlink_to(tmp_path / "outside.py")
+    assert anchors.mark(_answer(_ref("link.py")), root)["results"][0]["files"] == [_ref("link.py", missing=True)]
+    assert anchors.mark(_answer(_ref("link.py")), root, max_bytes=1)["results"][0]["files"] == [
+        _ref("link.py", missing=True)], "the size of a file outside the project is no concern"
+
+
+def test_mark_leaves_the_servers_marks(tmp_path):
+    (tmp_path / "a.py").write_bytes(b"x\n")
+    marked = [_ref("a.py", stale=True), _ref("a.py", missing=True), _ref("gone.py", stale=False)]
+    assert anchors.mark(_answer(*marked), tmp_path) == _answer(*marked)
+
+
+def test_mark_reaches_memories_nested_in_a_result(tmp_path):
+    (tmp_path / "a.py").write_bytes(b"x\n")
+    nested = lambda: {"memory_id": "n", "text": "t", "files": [_ref("a.py")]}
+    got = anchors.mark(_answer(related=[nested()], superseded_by=nested()), tmp_path)["results"][0]
+    assert got["related"][0]["files"] == got["superseded_by"]["files"] == [_ref("a.py", stale=False)]
+    got = anchors.mark(_answer(superseded_by={"conflict": True, "candidates": [nested()]}), tmp_path)["results"][0]
+    assert got["superseded_by"]["candidates"][0]["files"] == [_ref("a.py", stale=False)]
+
+
+def test_mark_hashes_each_path_once(tmp_path, monkeypatch):
+    (tmp_path / "a.py").write_bytes(b"x\n")
+    seen, real = [], anchors.sha256_of
+    monkeypatch.setattr(anchors, "sha256_of", lambda root, rel: seen.append(rel) or real(root, rel))
+    got = anchors.mark(_answer(_ref("a.py", line=1), _ref("a.py", b"old", line=2),
+                               related=[{"files": [_ref("a.py")]}]), tmp_path)
+    assert seen == ["a.py"]
+    assert [f["stale"] for f in got["results"][0]["files"]] == [False, True]
+
+
+def test_mark_leaves_a_file_over_the_size_bound_unmarked(tmp_path):
+    (tmp_path / "big.bin").write_bytes(b"12345"); (tmp_path / "ok.bin").write_bytes(b"1234")
+    payload = _answer(_ref("big.bin", b"12345"), _ref("ok.bin", b"1234"))
+    got = anchors.mark(payload, tmp_path, max_bytes=4)
+    assert got["results"][0]["files"] == [_ref("big.bin", b"12345"), _ref("ok.bin", b"1234", stale=False)]
+    assert anchors.MAX_BYTES == 32 << 20
+
+
+def test_mark_leaves_the_paths_past_the_bound_unmarked(tmp_path):
+    for n in ("a", "b", "c"):
+        (tmp_path / n).write_bytes(b"x\n")
+    payload = _answer(_ref("a"), _ref("b"), _ref("c"), _ref("a", line=2))
+    got = anchors.mark(payload, tmp_path, max_paths=2)
+    assert got["results"][0]["files"] == [_ref("a", stale=False), _ref("b", stale=False), _ref("c"),
+                                          _ref("a", line=2, stale=False)]
+    assert anchors.MAX_PATHS == 64
+
+
+@pytest.mark.parametrize("payload", [
+    None, [], "text", {}, {"status": "ok"}, {"status": "ok", "results": None}, {"status": "ok", "results": ["x", 1]},
+    {"status": "ok", "results": [{"files": "a.py", "related": 3, "superseded_by": "m2"}]},
+    {"status": "ok", "results": [{"files": ["a.py", {}, {"path": 3, "sha256": "f"}, {"path": "a.py"}]}]},
+    {"status": "unavailable", "results": [{"files": [{"path": "a.py", "sha256": "f" * 64}]}]},
+    {"results": [{"files": [{"path": "a.py", "sha256": "f" * 64}]}]},
+])
+def test_mark_returns_a_malformed_or_not_ok_answer_unchanged(tmp_path, payload):
+    (tmp_path / "a.py").write_bytes(b"x\n")
+    assert anchors.mark(payload, tmp_path) == payload

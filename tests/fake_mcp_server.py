@@ -1,7 +1,9 @@
+import json
 import os
 import sys
 import time
 from pathlib import Path
+from typing import Any
 from mcp.server.mcpserver import Context, MCPServer
 
 # FAKE_MCP_ONCE=<marker path>: the first start runs normally and leaves the marker; every later start
@@ -79,6 +81,21 @@ elif _files == "old":
     def memory_save(text: str) -> dict:
         """A pre-anchor save."""
         return {"status": "saved"}
+
+# FAKE_MCP_ANSWER=<file>: memory_retrieve answers with that file's JSON, as a store answers with anchored memories —
+# text only, as the real server does; FAKE_MCP_STRUCTURED=1 adds the same answer as structuredContent.
+if answer := os.environ.get("FAKE_MCP_ANSWER"):
+    @mcp.tool()
+    def memory_save(text: str, files: list | None = None) -> dict:
+        """Canned beside the retrieve: a server that takes `files` takes them on both tools."""
+        return {"status": "saved"}
+
+    def memory_retrieve(query: str, files: list | None = None):
+        """Canned: the answer in the file."""
+        return json.loads(Path(answer).read_text(encoding="utf-8"))
+
+    memory_retrieve.__annotations__["return"] = dict[str, Any] if os.environ.get("FAKE_MCP_STRUCTURED") else dict
+    mcp.tool()(memory_retrieve)
 
 
 if __name__ == "__main__":

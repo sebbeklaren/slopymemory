@@ -53,7 +53,8 @@ def _fakes_get_their_variables(monkeypatch):
     """On Windows a store server started through its Scheduled Task gets a named part of the environment: the fake
     servers' own variables are asked for here (inherited by the launcher subprocesses the tests start)."""
     if WINDOWS:
-        monkeypatch.setenv("SLOPYMEM_SERVER_ENV", "FAKE_MCP_FILES,FAKE_MCP_MEMORY,FAKE_MCP_ONCE,FAKE_MCP_RETRIEVE,STUB_DIR")
+        monkeypatch.setenv("SLOPYMEM_SERVER_ENV", "FAKE_MCP_ANSWER,FAKE_MCP_FILES,FAKE_MCP_MEMORY,FAKE_MCP_ONCE,"
+                           "FAKE_MCP_RETRIEVE,FAKE_MCP_STRUCTURED,STUB_DIR")
 
 
 @pytest.fixture
