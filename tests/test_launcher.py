@@ -440,8 +440,7 @@ async def test_a_failed_reconnect_raises_the_failure_shape_and_the_launcher_stay
         assert len(_reconnect_lines(errlog)) == 1, errlog.read_text()
         assert len([l for l in errlog.read_text().splitlines() if "no server connection — trying again" in l]) == 1
     finally:
-        if server.probe(store.port):
-            server.stop(store)
+        server.stop(store)                         # also one that is still loading and does not answer yet
 
 
 async def test_a_healthy_session_makes_no_reconnect_attempt(tmp_home, tmp_path, free_port):

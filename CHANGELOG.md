@@ -3,14 +3,14 @@
 What a user of slopymemory notices, newest first. A release that changes the code the store servers run says so:
 restart each running store with `slopymem stop <name>` and `slopymem start <name>`.
 
-## Unreleased
+## 0.7.2
 
 Restart your stores: `slopymem stop <name>` then `slopymem start <name>` (an automatic update does this for you).
 
 - Fixed: two servers of one store can no longer load at the same time, for example when a session is closed while the
   store starts and another is opened. Before, saves kept on disk while the database was down could be lost without a
   message, the store could refuse to start, or memories could be stored twice. A start now waits for a server that is
-  already starting or ending, and names it if it does not come up within 60 s.
+  already starting or ending. If that server is neither up nor gone after 60 s, the start fails and names its process.
 - Fixed: `slopymem stop` also stops a server that is still starting, and waits until it has ended, not only until it no
   longer answers. A server that is still finishing a long call after 10 s is reported as such (before: "stopped").
   An update gives it 60 s.
@@ -30,12 +30,16 @@ Restart your stores: `slopymem stop <name>` then `slopymem start <name>` (an aut
   not the database.
 - Fixed: a new store's first saves are kept when writing their file fails or is cut off, for example by a full disk. Before,
   such a save could be lost without a message at the next restart, or every later start of the store failed. Where 0.7.1 or
-  older wrote two saves on one line of that file, every whole one is read; a cut-off one is named in the log with its memory id.
+  older wrote two saves on one line of that file, every whole one is read; a cut-off one is named in the log with its memory id
+  when it can be read.
 - Known limit: `slopymem update` run from 0.7.1 or older still uses that version's own `stop`, which waits for the port only. In
   that one update the new server can start while the old one is finishing a call.
 - Going back to 0.7.1 or older: first start each store once on this version and stop it with `slopymem stop`, see SETUP.md.
+  Otherwise the older version can read what an interrupted start left behind as its old self would: refuse to start, or
+  place memories twice.
 - Changed: a store whose files belong to another database than the one it is given is shown as such by `slopymem list` and
-  the doctor. When that only shows after the start, saves are kept on disk and searches answer with the reason.
+  the doctor. If this is found only after the server has started (the database was down at the start), saves are kept on disk and
+  searches answer with the reason.
 - New: `slopymem doctor` warns of memories that were placed twice.
 - Fixed: `slopymem update` goes on with the other stores when one does not restart, and says which.
 
