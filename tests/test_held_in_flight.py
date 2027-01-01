@@ -13,6 +13,7 @@ import pytest
 
 from slopymemory import server
 from slopymemory.store import Store
+from portable import WINDOWS
 
 SERVER = r'''
 import json, os, time
@@ -32,6 +33,7 @@ class Store:
     _buffer = ()
     def __init__(self, embedder=None): pass
     def warmup(self): pass
+    def settle(self, conn): pass
     def retry_fit(self, conn): pass
     @staticmethod
     def _has_row(conn, memory_id): return memory_id in rows()
@@ -101,8 +103,12 @@ def test_a_save_in_progress_when_the_server_is_stopped_is_finished_on_the_next_s
         assert time.monotonic() < deadline, st.log_file().read_text(encoding="utf-8", errors="replace")
         time.sleep(0.05)
 
-    assert server.stop(st) is True                     # platform_ops.stop_process
-    for p in started:                                  # Linux's SIGTERM would let the save finish: end it, as Windows does
+    if WINDOWS:
+        assert server.stop(st) is True                 # platform_ops.stop_process: ended at once
+    else:                                              # Linux's SIGTERM lets the save finish, and stop says that it has not ended
+        with pytest.raises(RuntimeError, match="did not exit"):
+            server.stop(st, wait_s=2)
+    for p in started:                                  # end it, as Windows does
         p.kill()
         p.wait(10)
     assert not (here / "database.json").exists()       # the save never reached the database

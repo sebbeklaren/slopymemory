@@ -7,6 +7,7 @@ import logging
 import math
 import os as _os
 import pickle
+from pathlib import Path
 
 import numpy as np
 
@@ -125,14 +126,21 @@ def semantic_coord(projector, embedder, content: str) -> tuple[float, float, flo
 def save_projector(projector, path: str) -> None:
     """Pickle a fitted projector (PCA or UMAP-backed — both picklable). Caller persists after the
     bootstrap/fixed fit. NOTE: UMAP pickles are version-fragile (numba/sklearn/umap-learn) — deps
-    must stay pinned; load_projector re-fits rather than crashing when they drift."""
+    must stay pinned; load_projector re-fits rather than crashing when they drift.
+    Written beside and renamed: under its name there is a whole file that has reached the disk, or none."""
+    from slopymemory import platform_ops
     _os.makedirs(_os.path.dirname(path) or ".", exist_ok=True)
-    with open(path, "wb") as f:
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as f:
         pickle.dump(projector, f)
+        f.flush()
+        _os.fsync(f.fileno())
+    platform_ops.replace_durably(Path(tmp), Path(path))
 
 
 def load_projector(path: str):
-    """Load a pickled projector, or None if absent/unreadable. Fail-loud-fall-to-fit: on
+    """Load a pickled projector, or None if absent or not a projector. An OSError while reading is raised: the file may be
+    good, and a new fit would replace it. Fail-loud-fall-to-fit: on
     a corrupt/incompatible pickle (e.g. a stale file after a code/dep change) LOG a warning and return
     None so the caller re-fits — never crash the server start or silently serve a broken projector."""
     if not _os.path.exists(path):
@@ -140,6 +148,8 @@ def load_projector(path: str):
     try:
         with open(path, "rb") as f:
             return pickle.load(f)
+    except (OSError, MemoryError):
+        raise
     except Exception as e:                       # corrupt / incompatible / dep-version-mismatch
         _log.warning("projector load failed at %s (%s: %s) — re-fitting", path, type(e).__name__, e)
         return None

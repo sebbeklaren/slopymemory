@@ -6,7 +6,11 @@ PER-REQUEST (concurrency-safe — a single shared psycopg connection is not). Th
 nomic embedder + the m3 LiveStore (projector warm-loaded via `_store.warmup()`) load
 once at startup and stay warm.
 """
+import contextlib
 import json
+import os
+import signal
+import sys
 import threading
 import time
 import uuid
@@ -27,7 +31,7 @@ from agent_memory.embed.nomic import NomicEmbedder
 from agent_memory.guard import find_secret_in_save, kind_in_field, refusal_message
 from agent_memory.mcp import handlers
 from agent_memory.spaces import store as m3
-from agent_memory.spaces.live_store_state import LiveStore
+from agent_memory.spaces.live_store_state import LiveStore, StoreMismatch
 from slopymemory import platform_ops
 from agent_memory.store import db
 
@@ -41,6 +45,8 @@ REJECTED_MESSAGE = ("The database is up but rejected this save; it is kept on di
                     "if it is rejected again it moves to held-failed/ with the error. Tell the user. See SETUP.md#held")
 HELD_MESSAGE = ("Saved to disk, not yet to the database; it will be written when the database is back. Tell the "
                 "user. Fix: SETUP.md#postgres. To report it: slopymem doctor --report")
+REFUSED_MESSAGE = ("The store's files and its database do not belong together, so nothing is read or written. A save made now "
+                   "is kept on disk, not written to the database. Tell the user, with the error. See SETUP.md#one-server-per-store")
 # One lock over hold -> save -> release, the drain and the session map. It is load-bearing: the MCP server runs
 # synchronous tools in worker threads, so two calls can arrive together
 _lock = threading.Lock()
@@ -68,19 +74,20 @@ def _connect() -> psycopg.Connection:
     return conn
 
 
-def _mark_safely(ok: bool, err: str | None = None) -> str | None:
+def _mark_safely(ok: bool, err: str | None = None, refused: bool = False) -> str | None:
     """_mark, but a status file that cannot be written never changes the answer: the save's own file is what
     matters, and it is already on disk. Returns the file error, or None."""
     try:
-        _mark(ok, err)
+        _mark(ok, err, refused)
         return None
     except OSError as e:
         _state["failing"] = not ok
         return du.clean_error(e)
 
 
-def _mark(ok: bool, err: str | None = None) -> None:
-    """Record the database state in db-status.json for `slopymem doctor`, which reads files only."""
+def _mark(ok: bool, err: str | None = None, refused: bool = False) -> None:
+    """Record the database state in db-status.json for `slopymem doctor` and `list`, which read files only. `refused`: the
+    database answers, but it is not the one the store's files belong to."""
     now = datetime.now(timezone.utc).isoformat()
     if ok:
         if _state["failing"] or du.read_status(du.state_dir()) not in (None, {"state": "ok"}):
@@ -88,8 +95,9 @@ def _mark(ok: bool, err: str | None = None) -> None:
     else:
         prev = du.read_status(du.state_dir()) or {}
         held, failed = du.counts()
-        du.write_status({"state": "failing", "error": err,
-                         "since": prev.get("since") if prev.get("state") == "failing" else now,
+        state = "refused" if refused else "failing"
+        du.write_status({"state": state, "error": err,
+                         "since": prev.get("since") if prev.get("state") == state else now,
                          "last_seen": now, "held": held, "failed": failed})
     _state["failing"] = not ok
 
@@ -98,12 +106,16 @@ _recovered: dict | None = None              # the last drain's outcome, attached
 
 UNAVAILABLE_MESSAGE = ("The memory database is not reachable; nothing can be retrieved. Tell the user. "
                        "Fix: SETUP.md#postgres. To report it: slopymem doctor --report")
+HELD_FILES_MESSAGE = ("Saved to disk, not yet placed: a file of the store cannot be read or written now. It is tried again at the "
+                      "next call. Tell the user, with the error. See SETUP.md#held")
+FILES_MESSAGE = ("A file of the store cannot be read or written now, so nothing can be retrieved; it is tried again at the next "
+                 "call. Tell the user, with the error. See SETUP.md#held")
 
 
 def _drain(conn, skip: Path | None = None) -> None:
     """Held records in order, each through the same save path with its original id, time, session and fields. An
-    already-committed id is released without being placed again; a connection error stops the drain (the rest stay,
-    in order); any other failure moves that record to held-failed/ with its error and the drain goes on."""
+    already-committed id is released without being placed again; a connection error, or a store whose own files cannot be
+    read or written, stops the drain (the rest stay, in order: it is not the record's fault); any other failure moves that record to held-failed/ with its error and the drain goes on."""
     global _recovered
     written, failed, errors = 0, 0, []
 
@@ -129,12 +141,13 @@ def _drain(conn, skip: Path | None = None) -> None:
                 continue
             if mid in {b[0] for b in getattr(_store, "_buffer", ())} or LiveStore._has_row(conn, mid):
                 du.release(path); ids.discard(mid); continue   # already buffered or committed: never placed twice
+            _store.settle(conn)                        # after a fit that failed in this drain; its failure is not the record's
             try:
                 out = handlers.memory_save(conn, _store, rec.get("session_key") or "default", text,
                                            rec.get("scope"), rec.get("thread"), rec.get("facets"),
                                            rec.get("save_concepts"), rec.get("supersedes"), rec.get("files"),
                                            memory_id=mid, now=now, known_ids=ids - {mid})
-            except psycopg.OperationalError:
+            except (psycopg.OperationalError, OSError, StoreMismatch):
                 raise
             except Exception as e:                      # noqa: BLE001 — every other failure is kept, never lost
                 keep(path, du.clean_error(e)); ids.discard(mid); continue
@@ -149,7 +162,9 @@ def _drain(conn, skip: Path | None = None) -> None:
 
 
 def _prepare(conn, skip: Path | None = None) -> None:
-    """At the start of every tool call: drain what is held, then run a pre-warm fit a failure deferred."""
+    """At the start of every tool call: decide what a buffer file left by an earlier server means, drain what is held,
+    then run a pre-warm fit a failure deferred. In this order: a held save must not be placed on an undecided store."""
+    _store.settle(conn)
     if du.held_paths():
         _drain(conn, skip)
     _store.retry_fit(conn)
@@ -162,9 +177,9 @@ def _with_recovered(out: dict) -> dict:
     return out
 
 
-def _held_reply(memory_id: str, err: str, down: bool = True) -> dict:
+def _held_reply(memory_id: str, err: str, message: str = HELD_MESSAGE) -> dict:
     return {"status": "held", "memory_id": memory_id, "held_count": du.counts()[0], "error": err,
-            "message": HELD_MESSAGE if down else REJECTED_MESSAGE}
+            "message": message}
 
 
 _log_lock = threading.Lock()     # tools run in worker threads: one record is one whole line, however long
@@ -295,13 +310,16 @@ def memory_save(text: str, scope: str | None = None, thread: str | None = None,
             # a pre-warm fit the database could not finish: the save is safe in the buffer, the database is not fine
             _mark_safely(not out.get("fit_deferred"), out.get("fit_deferred"))
             out = _with_recovered(out)
-        except (psycopg.Error, OSError) as e:        # OSError: a drain or status write failed — the save is on disk
+        except (psycopg.Error, OSError, StoreMismatch) as e:        # OSError: a drain or status write failed — the save is on disk
             err = du.clean_error(e)
             # Rejected only when THIS record's save failed on its own (a bad value); anything in connecting, the schema,
             # the drain or a deferred fit is the database — a missing extension, lost privileges, a read-only server.
             down = not own or not isinstance(e, psycopg.Error) or isinstance(e, psycopg.OperationalError)
-            _mark_safely(not down, None if not down else err)
-            out = _with_recovered(_held_reply(mid, err, down))   # a partial drain before the fault is still reported
+            refused = isinstance(e, StoreMismatch)
+            _mark_safely(not down, None if not down else err, refused)
+            message = (REFUSED_MESSAGE if refused else HELD_FILES_MESSAGE if isinstance(e, OSError)
+                       else HELD_MESSAGE if down else REJECTED_MESSAGE)
+            out = _with_recovered(_held_reply(mid, err, message))   # a partial drain before the fault is still reported
     _log({"tool": "memory_save", "session_key": session_key,
           # FULL text, not an 80-char snippet: a warm save's text is recoverable via memory_id, but
           # a BUFFERED save returns memory_id None, so its (text -> concepts) pair would survive only
@@ -364,11 +382,11 @@ def memory_retrieve(query: str, k: int = 5,
             finally:
                 conn.close()
             _mark_safely(True)
-        except psycopg.Error as e:
-            err = du.clean_error(e)
-            _mark_safely(False, err)
+        except (psycopg.Error, OSError, StoreMismatch) as e:
+            err, refused = du.clean_error(e), isinstance(e, StoreMismatch)
+            _mark_safely(False, err, refused)
             out = {"status": "unavailable", "results": [], "error": err, "held_count": du.counts()[0],
-                   "message": UNAVAILABLE_MESSAGE}
+                   "message": REFUSED_MESSAGE if refused else FILES_MESSAGE if isinstance(e, OSError) else UNAVAILABLE_MESSAGE}
         held, failed = du.counts()
         if out["status"] != "unavailable" and (held or failed):
             out["incomplete"] = {"held": held, "failed": failed}
@@ -408,20 +426,78 @@ def _ensure_schema(conn: psycopg.Connection) -> None:
     m3.seed_spaces(conn)         # the m3_space rows that m3_node.space_id references
 
 
+EXIT_STORE_BUSY = 75       # another server holds the store; this one touched nothing (sysexits' "try again later")
+LOCK_WAIT_S = 3.0          # a look at the lock holds it for an instant; Windows may free a killed holder's lock late
+
+
+def _say(line: str) -> None:
+    """Print a line that may hold a path: the log may be in a code page without its letters (Windows)."""
+    enc = sys.stdout.encoding or "utf-8"
+    print(line.encode(enc, "backslashreplace").decode(enc), flush=True)
+
+
+def _take_the_store() -> None:
+    """Hold the store's lock until this process ends, or end now. Everything a start does to a store (the buffer file,
+    held saves, the fit, the schema) is safe for one server at a time only."""
+    path = du.server_lock()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # The version the launcher started this server as: slopymemory.server.VERSION_ENV
+        if platform_ops.hold_for_life(path, f"{os.getpid()} {os.environ.get('SLOPYMEM_SERVER_VERSION') or '?'}", LOCK_WAIT_S):
+            return
+        holder = (platform_ops.lock_state(path)[1].split() or ["unknown"])[0]
+    except OSError as e:
+        _say(f"memory server: the store's lock file {path} cannot be used ({e}); this server ends without touching the store")
+        sys.exit(1)
+    _say(f"memory server: another server of this store is running or starting (pid {holder}); this one ends without "
+         "touching the store")
+    sys.exit(EXIT_STORE_BUSY)
+
+
+@contextlib.contextmanager
+def _finished_before_a_stop():
+    """A stop asked for meanwhile is acted on afterwards: a fit cut off between its commit and its files leaves a store
+    that does not start, or places its memories twice. Windows ends a process without asking it."""
+    asked, before = [], {}
+    for s in (signal.SIGTERM, signal.SIGINT):
+        before[s] = signal.signal(s, lambda *_: asked.append(1))
+    try:
+        yield
+    finally:
+        for s, how in before.items():
+            signal.signal(s, how)
+        if asked:                                    # also when the work failed: the caller would go on and serve
+            print("memory server: asked to stop while it was starting; that work is over, this server ends", flush=True)
+            sys.exit(0)
+
+
 def main() -> None:
     """The server starts with the database down: saves are held and retrievals answer `unavailable` until it
     answers; the schema-ensure runs on the first successful connection."""
     global _embedder, _store
+    _take_the_store()            # first: nothing of the store, and no model, before the lock
     _embedder = NomicEmbedder()  # load once, stay warm
     _store = LiveStore(_embedder)
-    _store.warmup()
+    _store.say = lambda line: _say(f"memory server: {line}")
     try:
+        _store.warmup()
         conn = _connect()
         try:
-            with _lock:
+            with _lock, _finished_before_a_stop():
                 _prepare(conn)
+                _mark_safely(True)
         finally:
             conn.close()
+    except StoreMismatch as e:
+        _mark_safely(False, du.clean_error(e), refused=True)
+        _say(f"memory server: {e}")
+        sys.exit(1)
+    except OSError as e:
+        err = du.clean_error(e)
+        _mark_safely(False, err)
+        _say(f"memory server: a file of the store cannot be read or written ({err}); this server ends, start it again once it "
+             "can — see SETUP.md#held")
+        sys.exit(1)
     except psycopg.Error as e:
         err = du.clean_error(e)
         _mark(False, err)

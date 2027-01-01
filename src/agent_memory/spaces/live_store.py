@@ -12,6 +12,10 @@ from agent_memory.spaces.ingest import place_memory
 from agent_memory.spaces.retrieve import retrieve_seeded, seed_query_coords
 
 
+class AlreadyPlaced(Exception):
+    """The database has a memory of this id; nothing was written for it."""
+
+
 def save_memory(conn, sem_proj, embedder, episodic_coord_fn, *, ref, text, timestamp,
                 scope=None, thread=None, prior_session_nodes=()) -> dict[str, str]:
     """Place one memory (semantic + episodic + project-iff-scope), bind its constellation, then
@@ -20,14 +24,16 @@ def save_memory(conn, sem_proj, embedder, episodic_coord_fn, *, ref, text, times
     # Persist the memory's own text BEFORE placement (readability invariant: no placed
     # memory without a text row). Also persist scope + at so the store is SELF-DESCRIBING: a refit
     # re-derives project (from scope) and episodic (from at) coords bit-exact from the DB alone.
-    # Idempotent — ON CONFLICT DO NOTHING means re-placing over a surviving row never rewrites
-    # history (the refit relies on this to re-place without mutating scope/at/text/thread).
+    # An id that is there already is never placed again: ON CONFLICT DO NOTHING keeps its row as it is, and
+    # AlreadyPlaced is raised before any node is made.
     with conn.cursor() as cur:
         cur.execute(
             "INSERT INTO m3_memory (memory_id, text, thread, scope, at) VALUES (%s, %s, %s, %s, %s) "
             "ON CONFLICT (memory_id) DO NOTHING",
             (ref, text, thread, scope, timestamp),
         )
+        if cur.rowcount == 0:                       # also one that another connection committed a moment ago
+            raise AlreadyPlaced(ref)
     memory = {"ref": ref, "content": text, "timestamp": timestamp}
     if scope:
         memory["code_path"] = scope

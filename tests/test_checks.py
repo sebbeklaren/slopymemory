@@ -7,7 +7,7 @@ from slopymemory import checks, platform_ops
 from slopymemory.store import Store
 
 
-IDS = ["python", "package", "postgres", "model", "registry", "servers", "harnesses", "space", "logs", "secrets", "held", "update", "local-paths"]
+IDS = ["python", "package", "postgres", "model", "registry", "servers", "harnesses", "space", "logs", "secrets", "held", "placed-twice", "update", "local-paths"]
 
 
 def test_every_check_has_an_id_symptom_verify_and_fix():

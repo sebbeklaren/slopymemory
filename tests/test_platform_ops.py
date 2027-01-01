@@ -2,6 +2,7 @@
 are driven by patching IS_WINDOWS and standing in for the constants and `msvcrt` that exist only there."""
 import ast
 import contextlib
+import errno
 import os
 import re
 import shutil
@@ -10,6 +11,7 @@ import socket
 import stat
 import subprocess
 import sys
+import threading
 import time
 import tomllib
 import types
@@ -77,6 +79,184 @@ def test_windows_lock_takes_byte_0_waits_while_held_and_releases_it(tmp_path, wi
     with platform_ops.locked(tmp_path / "x.lock") as held:
         assert held is True
     assert calls == [("nb", 1, 0), ("nb", 1, 0), ("un", 1, 0)]
+
+
+HOLDER = """import subprocess, sys, time
+from pathlib import Path
+from slopymemory import platform_ops
+print(platform_ops.hold_for_life(Path(sys.argv[1]), sys.argv[2], 0), flush=True)
+if sys.argv[3:]:
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=False)
+    print(child.pid, flush=True)
+time.sleep(60)
+"""
+
+
+@pytest.fixture
+def holder():
+    """Start a process that takes the lock for its life; `started` programs of its own on request."""
+    procs = []
+
+    def start(path, text="4242 0.0.1", *more):
+        p = subprocess.Popen([sys.executable, "-c", HOLDER, str(path), text, *more], stdout=subprocess.PIPE, text=True)
+        procs.append(p)
+        p.took = p.stdout.readline().strip()
+        return p
+
+    yield start
+    for p in procs:
+        p.kill(); p.wait(10); p.stdout.close()
+
+
+def test_a_lock_held_for_life_is_refused_to_a_second_process_until_the_first_is_killed(tmp_path, holder):
+    p = tmp_path / "server.lock"
+    first = holder(p)
+    assert first.took == "True"
+    assert holder(p).took == "False"
+    first.kill(); first.wait(10)                                  # SIGKILL; TerminateProcess on Windows
+    assert platform_ops.hold_for_life(p, "next", 3) is True
+
+
+def test_holding_for_life_waits_for_the_holder_to_end_but_no_longer_than_asked(tmp_path, holder):
+    p = tmp_path / "server.lock"
+    first = holder(p)
+    t0 = time.monotonic()
+    assert platform_ops.hold_for_life(p, "x", 0.5) is False
+    assert 0.5 <= time.monotonic() - t0 < 5
+    timer = threading.Timer(0.5, first.kill); timer.start()
+    assert platform_ops.hold_for_life(p, "x", 20) is True
+    timer.join()
+
+
+def test_a_program_the_holder_started_does_not_keep_the_lock(tmp_path, holder):
+    p = tmp_path / "server.lock"
+    first = holder(p, "x", "and a child")
+    child = int(first.stdout.readline())
+    first.kill(); first.wait(10)
+    try:
+        assert platform_ops.hold_for_life(p, "next", 3) is True
+        assert platform_ops._gone(child) is False                 # it was still running
+    finally:
+        platform_ops.stop_process(child)
+
+
+def test_the_holder_s_text_is_read_while_it_holds_and_replaces_a_longer_older_one(tmp_path, holder):
+    p = tmp_path / "server.lock"
+    first = holder(p, "123456 0.0.1 and more")
+    assert platform_ops.lock_state(p) == (True, "123456 0.0.1 and more")
+    first.kill(); first.wait(10)
+    for _ in range(100):                                          # Windows: the system releases it, in its own time
+        if not platform_ops.lock_state(p)[0]: break
+        time.sleep(0.05)
+    assert platform_ops.lock_state(p)[0] is False
+    assert holder(p, "7 0.0.2").took == "True"
+    assert platform_ops.lock_state(p) == (True, "7 0.0.2")
+
+
+def test_looking_at_a_lock_neither_creates_nor_keeps_it(tmp_path):
+    p = tmp_path / "server.lock"
+    assert platform_ops.lock_state(p) == (False, "") and not p.exists()
+    p.touch()
+    assert platform_ops.lock_state(p) == (False, "")
+    assert platform_ops.hold_for_life(p, "x", 0) is True
+
+
+@linux_only
+def test_two_who_look_at_once_do_not_take_each_other_for_a_holder(tmp_path):
+    p = tmp_path / "server.lock"; p.touch()
+    with platform_ops.locked(p, shared=True):
+        assert platform_ops.lock_state(p) == (False, "")
+
+
+def test_a_lock_file_can_be_deleted_once_nobody_holds_it(tmp_path, holder):
+    p = tmp_path / "server.lock"
+    first = holder(p)
+    platform_ops.lock_state(p)
+    first.kill(); first.wait(10)
+    for _ in range(100):
+        try:
+            p.unlink(); break
+        except PermissionError:                                   # Windows: not closed yet
+            time.sleep(0.05)
+    assert not p.exists()
+
+
+def test_a_lock_file_that_cannot_be_opened_is_an_error_not_a_held_lock(tmp_path):
+    p = tmp_path / "server.lock"; p.mkdir()
+    with pytest.raises(OSError):
+        platform_ops.hold_for_life(p, "x", 0)
+    if sys.platform != "win32":                                   # there a folder opens for reading: a file that is not ours
+        p.rmdir(); p.touch(); p.chmod(0)
+    with pytest.raises(OSError):
+        platform_ops.lock_state(p)
+    with pytest.raises(OSError):
+        platform_ops.hold_for_life(tmp_path / "no folder" / "server.lock", "x", 0)
+
+
+@linux_only
+@pytest.mark.parametrize("code", [errno.ENOLCK, errno.EOPNOTSUPP, errno.EBADF])
+def test_a_file_system_that_cannot_lock_is_an_error_not_a_held_lock(tmp_path, monkeypatch, code):
+    import fcntl
+    p = tmp_path / "server.lock"; p.touch()
+    monkeypatch.setattr(fcntl, "flock", lambda fd, how: (_ for _ in ()).throw(OSError(code, os.strerror(code))))
+    for look in (lambda: platform_ops.hold_for_life(p, "x", 5), lambda: platform_ops.lock_state(p)):
+        with pytest.raises(OSError) as e:
+            look()
+        assert e.value.errno == code
+
+
+def test_windows_only_a_refused_byte_is_a_held_lock(tmp_path, windows, monkeypatch):
+    code = [errno.EACCES]
+
+    def locking(fd, mode, nbytes):
+        raise OSError(code[0], "refused")
+
+    monkeypatch.setitem(sys.modules, "msvcrt", types.SimpleNamespace(LK_NBLCK="nb", LK_UNLCK="un", locking=locking))
+    p = tmp_path / "server.lock"; p.write_bytes(b"\0" + b"9 0.0.1")
+    for code[0] in (errno.EACCES, errno.EDEADLK):
+        assert platform_ops.hold_for_life(p, "x", 0) is False
+        assert platform_ops.lock_state(p) == (True, "9 0.0.1")
+    code[0] = errno.EINVAL
+    with pytest.raises(OSError):
+        platform_ops.hold_for_life(p, "x", 0)
+    with pytest.raises(OSError):
+        platform_ops.lock_state(p)
+
+
+def test_the_lock_file_is_opened_without_text_translation_where_the_system_has_one(tmp_path, monkeypatch):
+    flags, real, binary = [], os.open, 1 << 30
+    monkeypatch.setattr(platform_ops.os, "O_BINARY", binary, raising=False)
+    monkeypatch.setattr(platform_ops.os, "open", lambda path, how, *a: (flags.append(how), real(path, how & ~binary, *a))[1])
+    p = tmp_path / "server.lock"
+    platform_ops.hold_for_life(p, "x", 0)
+    platform_ops.lock_state(p)
+    assert len(flags) >= 2 and all(how & binary for how in flags)
+
+
+def test_a_holder_whose_text_cannot_be_written_still_holds(tmp_path, monkeypatch):
+    p = tmp_path / "server.lock"
+    monkeypatch.setattr(platform_ops.os, "write", lambda fd, data: (_ for _ in ()).throw(OSError(28, "disk full")))
+    assert platform_ops.hold_for_life(p, "x", 0) is True
+    monkeypatch.undo()
+    assert platform_ops.lock_state(p)[0] is True
+
+
+def test_windows_locks_byte_0_alone_and_the_text_is_written_and_read_after_it(tmp_path, windows, monkeypatch):
+    locked_at = []
+
+    def locking(fd, mode, nbytes):
+        locked_at.append((mode, os.lseek(fd, 0, os.SEEK_CUR), nbytes))
+        if mode == "nb" and len(locked_at) > 1:
+            raise PermissionError(13, "locked")
+
+    monkeypatch.setitem(sys.modules, "msvcrt", types.SimpleNamespace(LK_NBLCK="nb", LK_UNLCK="un", locking=locking))
+    p, starts, real = tmp_path / "server.lock", [], os.read
+    assert platform_ops.hold_for_life(p, "77 0.0.3", 0) is True
+    monkeypatch.setattr(platform_ops.os, "read", lambda fd, n: (starts.append(os.lseek(fd, 0, os.SEEK_CUR)), real(fd, n))[1])
+    assert platform_ops.lock_state(p) == (True, "77 0.0.3")
+    assert locked_at == [("nb", 0, 1)] * 2 and starts[0] == 1
+    assert p.read_bytes()[1:] == b"77 0.0.3"
 
 
 @linux_only
@@ -709,3 +889,55 @@ def test_an_append_only_open_beside_another_writer_s_handle(tmp_path, holder):
 def _windows_flag_names(monkeypatch):
     """The Windows branches run here with IS_WINDOWS patched: Linux's subprocess lacks the flag they name."""
     monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+
+
+def test_processes_are_found_by_a_part_of_their_command_line_but_not_the_asker():
+    p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "a needle in the line"])
+    try:
+        for _ in range(100):
+            if found := platform_ops.pids_like("needle in the"): break
+            time.sleep(0.05)
+        assert p.pid in found and os.getpid() not in platform_ops.pids_like("")
+        assert platform_ops.pids_like("no process has this " + "text") == []
+    finally:
+        p.kill(); p.wait(10)
+
+
+def test_a_process_list_that_cannot_be_read_is_none(monkeypatch):
+    if platform_ops.IS_WINDOWS:
+        import psutil
+        monkeypatch.setattr(psutil, "process_iter", lambda *a: (_ for _ in ()).throw(psutil.AccessDenied()))
+    else:
+        monkeypatch.setattr(platform_ops, "_proc_argvs", lambda: (_ for _ in ()).throw(PermissionError("/proc")))
+    assert platform_ops.pids_like("x") is None
+
+
+def test_windows_a_venv_s_two_processes_count_as_one(windows, monkeypatch):
+    """Its python.exe starts the interpreter with the same command line: the one that does the work is told."""
+    def process(pid, ppid, *argv):
+        return types.SimpleNamespace(info={"pid": pid, "ppid": ppid, "cmdline": list(argv) or None})
+    listed = [process(10, 1, "py", "-m", "the.server"), process(11, 10, "py", "-m", "the.server"),
+              process(20, 1, "py", "-m", "the.server"), process(30, 20, "other"), process(4, 0)]
+    monkeypatch.setitem(sys.modules, "psutil", types.SimpleNamespace(process_iter=lambda attrs: listed))
+    assert platform_ops.pids_like("the.server") == [11, 20]
+
+
+@pytest.mark.parametrize("code, busy, ok", [(32, 3, True), (5, 3, True), (32, 99, False), (17, 1, False)])
+def test_a_rename_on_windows_is_tried_again_while_another_program_has_the_file(monkeypatch, code, busy, ok):
+    calls, slept = [], []
+
+    def move(tmp, path):
+        calls.append(1)
+        if len(calls) <= busy:
+            e = PermissionError(13, "in use"); e.winerror = code
+            raise e
+    monkeypatch.setattr(platform_ops, "IS_WINDOWS", True)
+    monkeypatch.setattr(platform_ops, "_move_through", move, raising=False)
+    monkeypatch.setattr(platform_ops.time, "sleep", slept.append)
+    if ok:
+        platform_ops.replace_durably("a", "b")
+        assert len(calls) == busy + 1
+    else:
+        with pytest.raises(PermissionError):
+            platform_ops.replace_durably("a", "b")
+        assert len(calls) == (1 if code == 17 else 7) and sum(slept) < 2

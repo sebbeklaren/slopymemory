@@ -45,7 +45,8 @@ live there; its data stays), the registrations (each harness's own remove comman
 our launcher — whatever it is named; a foreign entry called `memory` is never touched), the offer line (only where
 present), the logs, the registry — and asks twice. The stores and the embedded Postgres are **kept** unless `--data`, which drops every store's
 database through its own backend and deletes `stores/` and `pg/` after a third question that lists the store
-names and is never answered by `--yes`. `--yes` without `--data` is refused: the data left behind must be seen.
+names and is never answered by `--yes`. With `--data` no store is removed, and the venv stays, when one of them cannot be stopped
+or locked; the message names it. `--yes` without `--data` is refused: the data left behind must be seen.
 
 ## Windows
 
@@ -123,9 +124,10 @@ limits for an ordinary user name.
 (`scram-sha-256`), kept in `pg-password` in the home. Before that file is written, the home folder is cut off from the
 permissions of the folders above it and given to your account. Under your user profile, SYSTEM and Administrators keep
 access, as on any profile folder. A store's own server port asks for no password (on Linux too): any program on the
-same machine can talk to it. A per-install token comes in a later release. If another program holds a store's port,
-`slopymem stop` answers that the port "is not this store's server" and leaves that program alone; this includes another
-user's program.
+same machine can talk to it. A per-install token comes in a later release. If something else holds a store's port,
+`slopymem stop` leaves it alone. For your own programs and a server of another slopymemory home it says that the port is held
+by a process "which is not this store's server". On Linux another user's program cannot be looked up: if it answers HTTP, `stop`
+says "answers but no owning process found (a process of another user?)"; if not, it says that the store was not running.
 
 ## The pieces
 
@@ -152,6 +154,46 @@ user's program.
   A server loads the embedder from exactly those two snapshot directories — no network, no `refs/main`; without them
   it does not start, and says which `slopymem install-model` fetches. Every stored coordinate was embedded with that
   snapshot; a different one is a migration, not a setting.
+
+## One server per store
+
+A store's server holds the file `server.lock` in the store's folder (an adopted store: beside its buffer file) for as long
+as it runs. The system releases it when the server ends, however it ends, so a crash leaves nothing to clean up. Do not
+delete the file while a server runs: a second one could then start beside it.
+
+- **"is still starting or ending after 60s":** a server of the store was there and did not come up in time, and no second one
+  was started. Try again. If it stays, read `~/.slopymemory/logs/<store>.log`, then `slopymem stop <store>` and `start`.
+- **"another server of this store is running or starting"** in the log: a second server found the store taken and ended without
+  touching it. Nothing to do.
+- **"it is still finishing"** from `slopymem stop`: the server was asked to stop and is completing a call or the work of its
+  start. Run `slopymem stop` again a little later. On Windows a server is ended at once instead.
+- **"which process it is cannot be told"** from `slopymem stop`: a server holds the lock, but the process named in the file is
+  not known to be this store's, so nothing was stopped. Closing sessions does not end it. If you changed the port or a path
+  in `store.toml` while the server ran, put the old value back, run `slopymem stop`, and change it again afterwards. Otherwise
+  look at the process whose number the message gives (Linux: `ps -fp <pid>`; Windows: Task Manager, "Details"): if its command
+  is `agent_memory.mcp.server` and it is not another store's server, end it there (Linux: `kill <pid>`). If that number is some
+  other program, find the server itself: on Linux `lsof <the lock file>` names the process that holds it.
+- **The first start after an update from 0.7.1 or older:** those servers do not hold the lock. One that is still starting is
+  found in the list of processes instead, and waited for in the same way.
+- **Changing a store's paths or port in its `store.toml`:** stop the store first. Afterwards `slopymem stop` no longer takes the
+  running server for this store's.
+- **"is served by pid …, which is not this store's server"**, from a tool's reply or `slopymem start`: another program answers on the
+  store's port, most often a store of a second slopymemory home (each home gives out ports from 8780 up). The session was not
+  connected to it, so nothing was read or written there. End that process, or set another `port` in this store's `store.toml`.
+  The same message comes when you changed the store's paths while its server ran: put them back and run `slopymem stop`.
+  When the process cannot be looked up (another user's, or `ss` is missing), it is taken for this store's server, and the
+  store's log says so.
+- **"the saves buffered before the first fit: …"** in the log: a new store keeps its first saves in a file until there are enough
+  to compute their positions. At each start the server compares that file with the database, and finishes what an earlier
+  server was ended in the middle of. The line says what it found and did. Nothing to do.
+- **"a line cut off while it was written is left out"** in the log: one of those first saves was not written whole. When the line
+  says that it is still in `held/`, nothing is lost. Otherwise search for the memory id it names in the store's call log
+  (`mcp_invocations.jsonl` in the store's folder): it has the text of every save that was answered. Save that text again.
+- **"this looks like another database"** (the log, `slopymem list`, the doctor, or a tool's reply): the store's files show that it has
+  been in use, but its database holds no memory, so the server changed nothing and does not serve the store. Check which
+  database the store uses (`database`, or `DATABASE_URL` under `[env]`, in `store.toml`) and whether it was emptied or is
+  waiting to be restored from a backup. If the empty database is right, move the buffer file and `projector.pkl` out of the
+  store's folder; keep the buffer file, it holds the only copy of the saves in it. Saves made meanwhile wait in `held/`.
 
 ## The three questions, in order
 
@@ -215,6 +257,9 @@ know a release is out.
   `slopymem remove` and `slopymem uninstall --data` leave the backups in place, and they hold the memories.
 - **Going back to 0.7.0 or older after a failed update:** if `slopymem start <name>` does not report the store up, stop
   and start it again until it does. Otherwise the next update may make no backup.
+- **Going back to 0.7.1 or older from a newer version:** first start each store once on the newer version, then stop it with
+  `slopymem stop <name>` (Windows: when no session is open). If a server was ended in the middle of its first fit, that start
+  finishes the work; the older version would place those memories twice, or refuse to start.
 - **Told once:** the result is shown to you at the next session start and to the agent in its first tool reply. The
   log is `~/.slopymemory/logs/update.log`; `slopymem update --notes` shows what the last update changed.
 - **Restore a backup:** `slopymem stop <name>`, then
@@ -364,7 +409,7 @@ cat ~/.slopymemory/registry.toml; slopymem list
 slopymem list; ss -ltnp | grep 87
 ```
 
-**Fix:** slopymem start <store> (on Windows it also recreates a missing or broken Scheduled Task, the store's and Postgres's, also while they run); read ~/.slopymemory/logs/<store>.log
+**Fix:** slopymem start <store> (on Windows it also recreates a missing or broken Scheduled Task, the store's and Postgres's, also while they run); read ~/.slopymemory/logs/<store>.log; a server that is still starting, ending or finishing, or a lock file: "One server per store" above
 
 ## harnesses
 
@@ -434,7 +479,21 @@ slopymem scan-store <name>
 ls ~/.slopymemory/stores/*/held ~/.slopymemory/stores/*/held-failed
 ```
 
-**Fix:** start Postgres (SETUP.md#postgres); held saves are written on the next tool call. A record in held-failed/ is kept with its error: fix the cause, then move the file back into held/
+**Fix:** start Postgres (SETUP.md#postgres); held saves are written on the next tool call. A record in held-failed/ is kept with its error: fix the cause, then move the file back into held/. When a reply or the server's log says that a *file* of the store cannot be read or written, the database is not the cause: look for a full disk, the rights on the store's folder, or a program that keeps the file open (Windows: a virus scanner or a backup). Nothing is lost meanwhile: a save stays in held/ until it is on disk elsewhere, and every call tries again. A server that cannot read its files at the start ends; start it again afterwards
+
+## placed-twice
+
+**Symptom:** some memories weigh more in a search than they should
+
+**Verifies:** per store whose database answers: memories placed more than once in the semantic space, which a server ended during its first fit could leave before 0.7.2 (a WARN with the count)
+
+**See for yourself:**
+
+```bash
+slopymem doctor
+```
+
+**Fix:** nothing is lost and no text is stored twice; no command repairs it yet, and new ones are not made. Keep the count and report it: slopymem doctor --report
 
 ## update
 

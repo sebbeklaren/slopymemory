@@ -148,7 +148,7 @@ def test_stop_reports_a_port_that_answers_with_no_visible_owner(tmp_home, fake_h
     monkeypatch.setattr(server, "pid_on_port", lambda port: None)
     with pytest.raises(RuntimeError) as e:
         server.stop(st)
-    assert "no owning process" in str(e.value) and "SETUP.md#servers" in str(e.value)
+    assert isinstance(e.value, server.NotOurs) and "no owning process" in str(e.value) and "SETUP.md#servers" in str(e.value)
 
 
 def test_stop_raises_when_the_server_ignores_sigterm_so_remove_cannot_drop_a_live_database(tmp_home, monkeypatch):
@@ -157,7 +157,7 @@ def test_stop_raises_when_the_server_ignores_sigterm_so_remove_cannot_drop_a_liv
     named error with the anchor; nothing downstream proceeds."""
     st = Store(name="stuck", dialect="coding", port=8784, database="s", postgres="system"); st.save()
     monkeypatch.setattr(server, "pid_on_port", lambda port: 4242)
-    monkeypatch.setattr(server, "_owns", lambda pid, store: True)
+    monkeypatch.setattr(server, "_owns", lambda pid, store, *read: True)
     monkeypatch.setattr(server, "probe", lambda port: True)                 # never goes down
     sent = []
     monkeypatch.setattr(server.platform_ops, "stop_process", sent.append)    # SIGTERM or TerminateProcess: test_platform_ops
@@ -172,7 +172,7 @@ def test_stop_reads_a_server_that_ended_while_being_looked_at_as_not_running(tmp
     gone. Nothing is running, so nothing is signalled and nothing is refused."""
     st = Store(name="gone", dialect="coding", port=free_port, database="g", postgres="system"); st.save()
     monkeypatch.setattr(server, "pid_on_port", lambda port: 4242)
-    monkeypatch.setattr(server, "_owns", lambda pid, store: False)
+    monkeypatch.setattr(server, "_owns", lambda pid, store, *read: False)
     monkeypatch.setattr(server.platform_ops, "ended", lambda pid: True)
     monkeypatch.setattr(server.platform_ops, "stop_process", lambda pid: pytest.fail("signalled"))
     assert server.stop(st) is False

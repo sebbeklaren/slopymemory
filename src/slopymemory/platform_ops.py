@@ -99,6 +99,24 @@ def _lock(fd: int, shared: bool, blocking: bool) -> bool:
     return True
 
 
+def _take(fd: int, *, shared: bool) -> bool:
+    """One try at the lock: False only when another holds it. OSError for anything else, such as a file system without
+    locks, which `_lock` reads as held."""
+    try:
+        if IS_WINDOWS:
+            import msvcrt
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+    except OSError as e:
+        if e.errno in ((errno.EACCES, errno.EDEADLK) if IS_WINDOWS else (errno.EWOULDBLOCK, errno.EAGAIN)):
+            return False
+        raise
+    return True
+
+
 def _unlock(fd: int) -> None:
     if IS_WINDOWS:
         import msvcrt
@@ -107,6 +125,54 @@ def _unlock(fd: int) -> None:
     else:
         import fcntl
         fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+_held_for_life: list[int] = []         # descriptors never closed: the system releases their locks when this process ends
+
+
+def hold_for_life(path: Path, text: str, wait_s: float) -> bool:
+    """Take the exclusive lock on the file (created when missing) and keep it until this process ends, however it ends.
+    False when another process still holds it after `wait_s`. `text`, for whoever looks (`lock_state`), is written after
+    byte 0, the one byte Windows locks and lets nobody else read; a text that cannot be written costs no lock. Programs
+    started from here do not keep the lock; a fork that never runs another program would. OSError when the file cannot
+    be opened or locked at all: that is not "held"."""
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o666)
+    try:
+        deadline = time.monotonic() + wait_s
+        while not _take(fd, shared=False):
+            if time.monotonic() >= deadline:
+                os.close(fd)
+                return False
+            time.sleep(0.05)
+    except BaseException:
+        os.close(fd)
+        raise
+    _held_for_life.append(fd)
+    with contextlib.suppress(OSError):
+        os.ftruncate(fd, 1)
+        os.lseek(fd, 1, os.SEEK_SET)
+        os.write(fd, text.encode())
+    return True
+
+
+def lock_state(path: Path) -> tuple[bool, str]:
+    """Whether a process holds the lock, and the text it wrote ("" when free: what an ended holder left is not told).
+    The text is a hint: a holder writes it a moment after it has the lock. A missing file is a free lock and is not
+    created. The look takes the lock for an instant, on Linux shared, so that two who look do not see each other as
+    holders; on Windows they can. OSError when the file cannot be opened or locked at all."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    except FileNotFoundError:
+        return False, ""
+    try:
+        if _take(fd, shared=True):
+            with contextlib.suppress(OSError):          # closing releases it
+                _unlock(fd)
+            return False, ""
+        os.lseek(fd, 1, os.SEEK_SET)
+        return True, os.read(fd, 4096).decode(errors="replace")
+    finally:
+        os.close(fd)
 
 
 def own_group_kwargs() -> dict:
@@ -877,20 +943,31 @@ def set_owner_only(fd: int, mode: int) -> None:
         os.fchmod(fd, mode)
 
 
+def _move_through(tmp: Path, path: Path) -> None:
+    """Windows: rename, replacing, and return once it is on disk."""
+    import ctypes
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    move = kernel32.MoveFileExW
+    move.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD)
+    move.restype = wintypes.BOOL
+    if not move(str(tmp), str(path), 0x1 | 0x8):         # MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
 def replace_durably(tmp: Path, path: Path) -> None:
     """`os.replace` that has reached the disk when it returns, so the new name survives a power loss. Linux: the
-    rename, then an fsync of the directory (skipped where the file system has none for a directory). Windows cannot open a directory to fsync it: the rename itself is asked
-    to write through."""
+    rename, then an fsync of the directory (skipped where the file system has none for a directory). Windows cannot open a
+    directory to fsync it: the rename itself is asked to write through. There a virus scanner or a backup can have either file
+    open for a moment (access denied 5, sharing violation 32): tried again for up to 1.6 s."""
     if IS_WINDOWS:
-        import ctypes
-        from ctypes import wintypes
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        move = kernel32.MoveFileExW
-        move.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD)
-        move.restype = wintypes.BOOL
-        if not move(str(tmp), str(path), 0x1 | 0x8):     # MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH
-            raise ctypes.WinError(ctypes.get_last_error())
-        return
+        for wait in (0.05, 0.1, 0.2, 0.4, 0.4, 0.4, None):
+            try:
+                return _move_through(tmp, path)
+            except OSError as e:
+                if wait is None or getattr(e, "winerror", None) not in (5, 32):
+                    raise
+            time.sleep(wait)
     os.replace(tmp, path)
     fd = os.open(path.parent, os.O_RDONLY)
     try:
@@ -973,6 +1050,30 @@ def environ(pid: int) -> str:
     return _proc(pid, "environ")
 
 
+def env_vars(pid: int) -> dict[str, str] | None:
+    """The process's environment, each value whole (`environ` cannot tell where one that holds a space ends); None when
+    it cannot be read."""
+    try:
+        if IS_WINDOWS:
+            import psutil
+            return dict(psutil.Process(pid).environ())
+        raw = Path(f"/proc/{pid}/environ").read_bytes()
+    except Exception:                               # OSError, psutil's own errors
+        return None
+    return dict(v.split("=", 1) for v in os.fsdecode(raw).split("\0") if "=" in v)
+
+
+def working_folder(pid: int) -> Path | None:
+    """The folder the process runs in; None when it cannot be read."""
+    try:
+        if IS_WINDOWS:
+            import psutil
+            return Path(psutil.Process(pid).cwd())
+        return Path(os.readlink(f"/proc/{pid}/cwd"))
+    except Exception:
+        return None
+
+
 def _proc(pid: int, what: str) -> str:
     try:
         return Path(f"/proc/{pid}/{what}").read_bytes().replace(b"\0", b" ").decode(errors="replace")
@@ -995,6 +1096,23 @@ def launcher_pids(exclude: set[int]) -> list[int]:
         if pair or any(_is_launcher_program(a) for a in argv):
             found.append(pid)
     return found
+
+
+def pids_like(needle: str) -> list[int] | None:
+    """Pids of the processes whose command line contains `needle`, ours left out; None when the process list cannot be
+    read. Another user's process may be missing. On Windows a venv's python.exe starts the interpreter with the same
+    command line: of such a pair the interpreter alone is told."""
+    try:
+        if IS_WINDOWS:
+            import psutil
+            found = [p.info for p in psutil.process_iter(["pid", "ppid", "cmdline"])
+                     if needle in " ".join(p.info["cmdline"] or [])]
+            parents = {i["ppid"] for i in found}
+            return [i["pid"] for i in found if i["pid"] not in parents and i["pid"] != os.getpid()]
+        running = list(_proc_argvs())
+    except Exception:                               # OSError, psutil's own errors: a list that is not there
+        return None
+    return [pid for pid, argv in running if pid != os.getpid() and needle in " ".join(argv)]
 
 
 def _proc_argvs():

@@ -1,6 +1,6 @@
 """The installer's verbs (`install-postgres`, `install-model`, `register --detected`) and `uninstall`, against a
 temp home, a fake Postgres and fake harnesses. Nothing here touches the real home, a real harness or the network."""
-import io, os, sys
+import io, os, sys, time
 from pathlib import Path
 import pytest
 from slopymemory import command_link as cl
@@ -30,7 +30,7 @@ def fake_pg(monkeypatch):
     pg = FakePg()
     monkeypatch.setattr(cli, "postgres", lambda backend="system": (pg.asked.append(backend), pg)[1])
     monkeypatch.setattr(cli.embedded_pg, "available", lambda: True)
-    monkeypatch.setattr(srv, "stop", lambda st: False)
+    monkeypatch.setattr(srv, "stop", lambda st, wait_s=0: False)
     return pg
 
 
@@ -260,7 +260,7 @@ def test_uninstall_data_asks_a_third_time_by_name_and_drops_through_each_backend
     _installed_home(tmp_home, tmp_path, monkeypatch, fake_pg)
     _fake_harnesses(tmp_path, monkeypatch, [])
     stopped = []
-    monkeypatch.setattr(srv, "stop", lambda st: (stopped.append(st.name), True)[1])
+    monkeypatch.setattr(srv, "stop", lambda st, wait_s=0: (stopped.append(st.name), True)[1])
     fake_pg.asked.clear()
     code, out = run(["uninstall", "--data"], stdin="y\ny\nn\n")
     assert code == 1 and Store.exists("one") and fake_pg.dropped == [] and (tmp_home / "venv").exists()
@@ -274,11 +274,80 @@ def test_uninstall_data_asks_a_third_time_by_name_and_drops_through_each_backend
     assert not tmp_home.exists()                                                     # nothing left: the home goes too
 
 
+def test_uninstall_data_lets_no_start_in_between_the_stop_and_the_drop(tmp_home, tmp_path, monkeypatch, fake_pg):
+    """A start that waited meanwhile finds the store gone."""
+    import threading
+    _installed_home(tmp_home, tmp_path, monkeypatch, fake_pg)
+    _fake_harnesses(tmp_path, monkeypatch, [])
+    monkeypatch.setattr(srv, "stop", lambda st, wait_s=0: True)
+    monkeypatch.setattr(srv, "spawn_detached", lambda st: said.append("started"))
+    monkeypatch.setattr(srv.backups, "dump", lambda st: said.append("dumped"))
+    monkeypatch.setattr(srv, "EmbeddedPostgres", lambda d: said.append("postgres"))
+    said, waiters, drop = [], [], fake_pg.drop_database
+
+    def start(st):
+        try: srv.ensure_up(st, deadline_s=5)
+        except Exception as e: said.append(str(e))
+
+    def dropping(name):
+        st = Store.load(name.removesuffix("_memory"))
+        waiters.append(t := threading.Thread(target=start, args=(st,))); t.start(); time.sleep(0.5)
+        drop(name)
+    monkeypatch.setattr(fake_pg, "drop_database", dropping)
+    code, out = run(["uninstall", "--data"], stdin="y\ny\ny\n")
+    [t.join(20) for t in waiters]
+    assert code == 0 and len(said) == 2 and all("no longer exists" in s for s in said), (said, out)
+    assert not (tmp_home / "stores").exists()
+
+
+def test_uninstall_data_tries_again_for_a_file_another_process_holds_for_a_moment(tmp_home, tmp_path, monkeypatch, fake_pg):
+    """Windows deletes no open file: a start that waited has the store's start lock open until it has seen the store gone."""
+    _installed_home(tmp_home, tmp_path, monkeypatch, fake_pg)
+    _fake_harnesses(tmp_path, monkeypatch, [])
+    real, refused = cli.shutil.rmtree, []
+
+    def rmtree(path, onexc):
+        if path == tmp_home / "stores" and len(refused) < 3:
+            refused.append(1)
+            return onexc(os.unlink, path / "one" / "start.lock", PermissionError(13, "used by another process"))
+        real(path, onexc=onexc)
+    monkeypatch.setattr(cli.shutil, "rmtree", rmtree)
+    code, out = run(["uninstall", "--data"], stdin="y\ny\ny\n")
+    assert refused and code == 0 and not (tmp_home / "stores").exists(), out
+
+
+@pytest.mark.parametrize("why", ["stop", "lock", "foreign"])
+def test_uninstall_data_keeps_a_store_whose_server_may_still_run_and_ends_there(tmp_home, tmp_path, monkeypatch, fake_pg, why):
+    """Its database is not dropped under a server, and what is needed to try again stays: its settings and the venv."""
+    _installed_home(tmp_home, tmp_path, monkeypatch, fake_pg)
+    _fake_harnesses(tmp_path, monkeypatch, [])
+    waits = []
+    monkeypatch.setattr(cli.hm, "status", lambda: {"claude": "off (slopymemory)"})
+    monkeypatch.setattr(cli.hm, "turn_on", lambda t, choose: "its own memory is on again")
+
+    def stop(st, wait_s=10.0):
+        waits.append(wait_s)
+        if why == "stop" and st.name == "one": raise RuntimeError("store one: server pid 7 did not exit")
+        if why == "foreign" and st.name == "one": raise srv.NotOurs("store one: port 8780 is held by pid 7, which is not this store's server")
+        return True
+    monkeypatch.setattr(srv, "stop", stop)
+    if why == "lock":
+        Store.load("one").lock_file().mkdir()
+    code, out = run(["uninstall", "--data"], stdin="y\ny\ny\n")
+    assert code == 1 and fake_pg.dropped == [] and set(waits) == {srv.DEADLINE_S}         # nothing at all: it cannot finish
+    assert {"stop": "server pid 7 did not exit", "lock": str(Store.load("one").lock_file()), "foreign": "held by pid 7"}[why] in out
+    last = out[out.index("no store was removed"):]
+    assert "store one" in last and "store two" not in last and "uninstall --data" in last
+    assert "harness memory (claude) was already restored above" in last
+    assert ("not this store's server" in last) is (why == "foreign") and ("could not be stopped" in last) is (why != "foreign")
+    assert Store.exists("one") and Store.exists("two") and (tmp_home / "venv").exists() and (tmp_home / "pg").exists()
+
+
 def test_uninstall_data_removes_the_embedded_postgres_port_and_password_files(tmp_home, tmp_path, monkeypatch, fake_pg):
     """On TCP (Windows) the cluster's port and password are kept beside its data dir; they go with it."""
     _installed_home(tmp_home, tmp_path, monkeypatch, fake_pg)
     _fake_harnesses(tmp_path, monkeypatch, [])
-    monkeypatch.setattr(srv, "stop", lambda st: True)
+    monkeypatch.setattr(srv, "stop", lambda st, wait_s=0: True)
     (tmp_home / "pg-port").write_text("8899\n"); (tmp_home / "pg-password").write_text("127.0.0.1:*:*:postgres:x\n")
     code, out = run(["uninstall", "--data", "--yes"], stdin="y\n")
     assert code == 0 and not tmp_home.exists()

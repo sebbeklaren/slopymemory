@@ -55,6 +55,11 @@ class Store:
     def lock_file(self) -> Path:
         return self.path() / "start.lock"
 
+    def server_lock(self) -> Path:
+        """The lock the store's server holds for its life: the file the server itself computes, beside the buffer file
+        (an adopted store's lies elsewhere). The server runs in the store's folder; we may be anywhere."""
+        return (self.path() / self.server_env()["AM_M3_BUFFER_PATH"]).parent / "server.lock"
+
     def log_file(self) -> Path:
         return paths.logs_dir() / f"{self.name}.log"
 

@@ -107,17 +107,6 @@ def test_restart_without_wal_recovers_nothing_control(conn, monkeypatch, tmp_pat
     assert b._buffer == []                                       # recovery is WAL-attributable
 
 
-def test_wal_alongside_warm_projector_fails_loud(monkeypatch, tmp_path):
-    import pickle, pytest
-    wal, proj = _wal_paths(monkeypatch, tmp_path)
-    wal.write_text('{"memory_id":"x","text":"t","session_key":"s","scope":null,"now":"2026-03-01T09:00:00+00:00"}\n')
-    from agent_memory.spaces import coordinate_sources as cs
-    cs.save_projector(_StubProjector(), str(proj))               # persisted projector = warm-load path
-    s = LiveStore(_StubEmbedder(), mode="bootstrap", bootstrap_n=3, fit_fn=_stub_fit)
-    with pytest.raises(RuntimeError, match="WAL"):
-        s.warmup()                                               # fit should have cleared it -> inconsistent
-
-
 def test_wal_in_fixed_mode_fails_loud(monkeypatch, tmp_path):
     import pytest
     wal, proj = _wal_paths(monkeypatch, tmp_path)

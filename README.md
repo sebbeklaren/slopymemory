@@ -37,14 +37,14 @@ Windows 10/11 x64, Windows PowerShell 5.1 or PowerShell 7, no admin, no Git. Cla
 automatic updates are not supported on Windows yet. In PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/sebbeklaren/slopymemory/v0.7.1/install.ps1 | iex
+irm https://raw.githubusercontent.com/sebbeklaren/slopymemory/v0.7.2/install.ps1 | iex
 ```
 
 It shows what it will fetch and asks before it starts. An agent has nobody to answer, so it passes `-Yes`, either
 without saving the script:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/sebbeklaren/slopymemory/v0.7.1/install.ps1))) -Yes
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/sebbeklaren/slopymemory/v0.7.2/install.ps1))) -Yes
 ```
 
 or from a downloaded `install.ps1`:

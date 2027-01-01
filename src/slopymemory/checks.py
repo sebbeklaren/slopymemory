@@ -227,6 +227,10 @@ def _servers() -> Finding:
             up = srv.probe(st.port)
             pid = srv.pid_on_port(st.port)
             rows.append(f"{st.name}: port {st.port} {'up' if up else 'down'}" + (f" (pid {pid})" if pid else ""))
+            if why := refused(st):
+                bad = True; rows[-1] += f" — it refused its database, nothing is read or written: {why}"
+            if pid and up and srv.port_holder(st)[1] is False:
+                bad = True; rows[-1] += " — which is not this store's server; no session is connected to it"
             if pid and not up:
                 bad = True; rows[-1] += " — a process holds the port but does not answer HTTP"
             # Windows: the Scheduled Task that starts it (None on Linux); a start without it falls back and says so
@@ -346,6 +350,34 @@ def _held_state(d: Path) -> tuple[list[Path], list[Path], dict]:
     return held, failed, status if isinstance(status, dict) else {}
 
 
+def refused(st: Store) -> str | None:
+    """Why the store's server refused the database it was given (its files belong to another one), from its last recorded
+    state; None when it did not. Such a server may still run and answer."""
+    status = _held_state(st.server_lock().parent)[2]
+    return str(status.get("error", "?")) if status.get("state") == "refused" else None
+
+
+def _placed_twice() -> Finding:
+    """Memories with more than one node in the semantic space, which a server ended during its first fit could leave
+    (0.7.1 and older). Read over the store's own DSN, in a session that cannot write; nothing is started to look."""
+    import psycopg
+    rows, warn = [], False
+    for st in all_stores():
+        try:
+            dsn = st.server_env()["DATABASE_URL"]
+            with psycopg.connect(dsn, connect_timeout=3, **platform_ops.pg_password(dsn)) as conn:
+                conn.read_only = True
+                n = conn.execute("SELECT count(*) FROM (SELECT 1 FROM m3_node n JOIN m3_space s ON s.id = n.space_id "
+                                 "WHERE s.name = 'semantic' AND n.source_ref IS NOT NULL GROUP BY n.source_ref "
+                                 "HAVING count(*) > 1) twice").fetchone()[0]
+        except Exception as e:                      # its database is down or has no tables: another check's business
+            rows.append(f"{st.name}: not checked ({type(e).__name__})")
+            continue
+        warn = warn or n > 0
+        rows.append(f"{st.name}: {n} memories" if n else f"{st.name}: none")
+    return Finding(True, "; ".join(rows) or "no stores", warn=warn)
+
+
 def _failed_error(p: Path) -> str:
     try:
         return str(json.loads(p.read_text(encoding="utf-8")).get("error", "?"))
@@ -358,7 +390,7 @@ def _held() -> Finding:
     only, so it answers with the server down."""
     rows = []
     for st in all_stores():
-        d = Path(st.server_env()["AM_M3_BUFFER_PATH"]).parent
+        d = st.server_lock().parent
         held, failed, status = _held_state(d)
         torn = len(list((d / "held").glob("*.tmp"))) if (d / "held").exists() else 0
         if torn:
@@ -431,7 +463,7 @@ def _report_lines() -> list[str]:
     lines = [f"slopymemory {md.version('slopymemory')} (substrate agent_memory, same package) · "
              f"Python {platform.python_version()} · {platform.platform()}"]
     for st in all_stores():
-        held, failed, status = _held_state(Path(st.server_env()["AM_M3_BUFFER_PATH"]).parent)
+        held, failed, status = _held_state(st.server_lock().parent)
         pg = _postgres_version(st)
         row = (f"store {st.name} ({st.dialect}, {st.postgres} Postgres {pg or 'not running or unreachable'}): "
                f"state {status.get('state', 'unknown')}, "
@@ -527,7 +559,8 @@ CHECKS: list[Check] = [
     Check("servers", "tools hang or the launcher reports 'no server answering'", "each store's server answers HTTP on its port; on Windows also that the "
           "Scheduled Task which starts it (and the one for the embedded Postgres) is there and runs this install's pythonw.exe "
           "(a missing or broken one is a WARN: the next start falls back to a direct start, which may end with the session)",
-          "slopymem list; ss -ltnp | grep 87", "slopymem start <store> (on Windows it also recreates a missing or broken Scheduled Task, the store's and Postgres's, also while they run); read ~/.slopymemory/logs/<store>.log", _servers),
+          "slopymem list; ss -ltnp | grep 87", "slopymem start <store> (on Windows it also recreates a missing or broken Scheduled Task, the store's and Postgres's, also while they run); read ~/.slopymemory/logs/<store>.log; "
+          "a server that is still starting, ending or finishing, or a lock file: \"One server per store\" above", _servers),
     Check("harnesses", "the agent has no memory tools", "each detected harness has slopymem-mcp registered at user scope; "
           "also reports when a harness's own file memory was switched off by `slopymem harness-memory off` — see SETUP.md#harness-memory",
           "claude mcp list; codex mcp list", "slopymem register; `slopymem harness-memory on` to bring a harness's own file memory back",
@@ -545,7 +578,16 @@ CHECKS: list[Check] = [
           "errors, and the database state the server last recorded",
           "ls ~/.slopymemory/stores/*/held ~/.slopymemory/stores/*/held-failed",
           "start Postgres (SETUP.md#postgres); held saves are written on the next tool call. A record in held-failed/ "
-          "is kept with its error: fix the cause, then move the file back into held/", _held),
+          "is kept with its error: fix the cause, then move the file back into held/. When a reply or the server's log says "
+          "that a *file* of the store cannot be read or written, the database is not the cause: look for a full disk, the rights on "
+          "the store's folder, or a program that keeps the file open (Windows: a virus scanner or a backup). Nothing is lost "
+          "meanwhile: a save stays in held/ until it is on disk elsewhere, and every call tries again. A server that cannot "
+          "read its files at the start ends; start it again afterwards", _held),
+    Check("placed-twice", "some memories weigh more in a search than they should",
+          "per store whose database answers: memories placed more than once in the semantic space, which a server ended during its "
+          "first fit could leave before 0.7.2 (a WARN with the count)",
+          "slopymem doctor", "nothing is lost and no text is stored twice; no command repairs it yet, and new ones are not made. "
+          "Keep the count and report it: slopymem doctor --report", _placed_twice),
     Check("update", "`slopymem update` is suggested, or the version seems old",
           "the installed version, whether the daily check and automatic updates are on, the last automatic run, and the newest version "
           "it last saw — from ~/.slopymemory/install.toml and update-check.json, no network",
