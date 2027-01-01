@@ -37,14 +37,14 @@ Windows 10/11 x64, Windows PowerShell 5.1 or PowerShell 7, no admin, no Git. Cla
 automatic updates are not supported on Windows yet. In PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/sebbeklaren/slopymemory/v0.7.2/install.ps1 | iex
+irm https://raw.githubusercontent.com/sebbeklaren/slopymemory/v0.7.3/install.ps1 | iex
 ```
 
 It shows what it will fetch and asks before it starts. An agent has nobody to answer, so it passes `-Yes`, either
 without saving the script:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/sebbeklaren/slopymemory/v0.7.2/install.ps1))) -Yes
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/sebbeklaren/slopymemory/v0.7.3/install.ps1))) -Yes
 ```
 
 or from a downloaded `install.ps1`:
@@ -162,9 +162,12 @@ From then on the directory decides which store a session talks to. The commands 
 ## Files
 
 A memory can name the files it is about. Pass `files` when saving and the store keeps each path with a fingerprint
-(sha256) of the file as it was; pass `files` when retrieving and the memories about those files come first, each
-anchor marked `stale` if the file has changed since and `missing` if it is gone. The fingerprints are made on your
-machine by the launcher; the store never reads your files and keeps no copy of them.
+(sha256) of the file as it was; pass `files` when retrieving and the memories about those files come first.
+
+Every retrieve checks the files its results point at, whether or not they were named: each anchor is marked `stale`
+if the file has changed since and `missing` if it is gone. The check looks in the project folder the session runs
+in. Files over 32 MiB, and anchors past the first 64 files of one answer, are not checked and carry no mark. The
+fingerprints are made on your machine by the launcher; the store never reads your files and keeps no copy of them.
 
 ## Size
 

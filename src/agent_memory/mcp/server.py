@@ -238,8 +238,9 @@ _FILES_SAVE = (
     "file has changed since.")
 _FILES_RETRIEVE = (
     "Optional: [{path}] for files you are about to read, edit or audit. Memories anchored to them rank first, marked "
-    "anchored. A result's files lists its anchors; stale: true / missing: true means that file changed or is gone "
-    "since the memory was saved: read the memory as possibly out of date, never as wrong.")
+    "anchored. Every result's files lists its anchors, whether or not you named them; stale: true / missing: true "
+    "means that file changed or is gone since the memory was saved: read the memory as possibly out of date, never "
+    "as wrong.")
 
 
 @mcp.tool(

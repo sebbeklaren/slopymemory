@@ -3,6 +3,15 @@
 What a user of slopymemory notices, newest first. A release that changes the code the store servers run says so:
 restart each running store with `slopymem stop <name>` and `slopymem start <name>`.
 
+## 0.7.3
+
+No restart of your stores is needed; new sessions get the change.
+
+- A memory that points at a file now says on every retrieve whether that file is unchanged, changed (`stale`) or gone
+  (`missing`), in the folder the session runs in. Before, this was said only for files the retrieve named, so a memory
+  about a changed or deleted file could look current. Files over 32 MiB, and anchors past the first 64 files of one
+  answer, are not checked.
+
 ## 0.7.2
 
 Restart your stores: `slopymem stop <name>` then `slopymem start <name>` (an automatic update does this for you).
